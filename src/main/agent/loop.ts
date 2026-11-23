@@ -1,0 +1,648 @@
+import { randomUUID } from 'node:crypto'
+import { MODE_LABELS } from '@shared/types'
+import type {
+  ApprovalDecision,
+  AssistantItem,
+  ImageRef,
+  Mode,
+  ModelInfo,
+  SendRequest,
+  SendResult,
+  ToolItem
+} from '@shared/types'
+import type { ChatManager, ChatSession } from '../chats'
+import type { ModelMessage, ModelToolCall } from '../chatTypes'
+import type { Checkpoints } from '../checkpoints'
+import { AbortedError, hasCapability, type OllamaClient, type OllamaMessage, type RawToolCall } from '../ollama'
+import { isSupportedImageMime, type Store } from '../store'
+import { PathError, describeTopLevel } from '../workspace'
+import { derivePrefix, isAllowlisted } from './allowlist'
+import {
+  SUMMARY_SYSTEM_PROMPT,
+  estimateRenderedTokens,
+  estimateTextTokens,
+  findSummaryCut,
+  renderMessages,
+  shortenOldToolResults,
+  summaryMessage,
+  transcriptForSummary,
+  type RenderOptions
+} from './context'
+import { buildSystemPrompt, isKnownTool, isToolAllowed, toolNamesForMode } from './modes'
+import type { ProcessManager } from './processes'
+import { getTool, ollamaToolsForMode } from './tools'
+import { ToolError, type ToolContext, type ToolResult } from './tools/types'
+import { chooseTurnModel } from './vision'
+
+const MAX_IMAGES_PER_MESSAGE = 8
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+const MAX_EMPTY_REPLIES = 2
+/** Refuse the third identical call in a row; small models can get stuck repeating themselves. */
+const MAX_IDENTICAL_CALLS = 3
+/** Share of the context window the prompt may fill before older content is compacted. */
+const CONTEXT_FILL_LIMIT = 0.75
+const UI_OUTPUT_LIMIT = 30_000
+
+interface ActiveTurn {
+  abort: AbortController
+  approvals: Map<string, (decision: ApprovalDecision) => void>
+}
+
+export interface AgentDeps {
+  store: Store
+  ollama: OllamaClient
+  chats: ChatManager
+  checkpoints: Checkpoints
+  processes: ProcessManager
+  tempDir: string
+  /** Called when the project's allowlist changes. */
+  onAllowlistChanged?: (workspace: string) => void
+}
+
+function normalizeArguments(raw: unknown): Record<string, unknown> {
+  if (typeof raw === 'string') {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>
+    } catch {
+      // Not JSON: treated as no arguments, and the tool reports what is missing.
+    }
+    return {}
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, unknown>
+  return {}
+}
+
+function normalizeToolCalls(raw: RawToolCall[]): ModelToolCall[] {
+  return raw.map((call) => ({ name: call.name.trim(), arguments: normalizeArguments(call.arguments) }))
+}
+
+/** Time a tool gets to wind down after the user pressed Stop, before the turn ends without it. */
+const STOP_GRACE_MS = 5000
+
+/**
+ * Tools end themselves when the user presses Stop. This is the safety net for
+ * one that does not: the Stop button must always work.
+ */
+export async function stoppable<T>(work: Promise<T>, signal: AbortSignal, graceMs = STOP_GRACE_MS): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  let onAbort: (() => void) | undefined
+  const gaveUp = new Promise<never>((_resolve, reject) => {
+    onAbort = () => {
+      timer = setTimeout(() => reject(new ToolError('Stopped.')), graceMs)
+    }
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  })
+  // If the tool fails after the turn already moved on, that failure has nowhere to go.
+  work.catch(() => {})
+  try {
+    return await Promise.race([work, gaveUp])
+  } finally {
+    clearTimeout(timer)
+    if (onAbort) signal.removeEventListener('abort', onAbort)
+  }
+}
+
+export function titleFromMessage(text: string, hasImages: boolean): string {
+  const firstLine = text.trim().split('\n')[0]?.trim() ?? ''
+  if (!firstLine) return hasImages ? 'Screenshot' : 'New chat'
+  return firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : firstLine
+}
+
+/**
+ * The agent: runs a turn by calling the model, executing the tools it asks
+ * for, feeding the results back, and repeating until the model answers
+ * without a tool call.
+ */
+export class Agent {
+  private turns = new Map<string, ActiveTurn>()
+
+  constructor(private readonly deps: AgentDeps) {}
+
+  isRunning(chatId: string): boolean {
+    return this.turns.has(chatId)
+  }
+
+  stop(chatId: string): void {
+    this.turns.get(chatId)?.abort.abort()
+  }
+
+  stopAll(): void {
+    for (const turn of this.turns.values()) turn.abort.abort()
+  }
+
+  respondApproval(approvalId: string, decision: ApprovalDecision): void {
+    for (const turn of this.turns.values()) {
+      const resolve = turn.approvals.get(approvalId)
+      if (resolve) {
+        resolve(decision)
+        return
+      }
+    }
+  }
+
+  private async models(): Promise<ModelInfo[]> {
+    const known = this.deps.ollama.knownModels
+    if (known.length > 0) return known
+    return (await this.deps.ollama.listModels()).models
+  }
+
+  /** Validate a message and start the turn. Resolves as soon as the turn has started. */
+  async send(request: SendRequest): Promise<SendResult> {
+    const { chats, store } = this.deps
+    const session = await chats.get(request.chatId)
+    if (!session) return { ok: false, error: 'This chat no longer exists.' }
+    if (session.running || this.turns.has(session.id)) {
+      return { ok: false, error: 'The agent is still working. Stop it first or wait until it is done.' }
+    }
+    const text = request.text.trim()
+    if (!text && request.images.length === 0) return { ok: false, error: 'The message is empty.' }
+    if (request.images.length > MAX_IMAGES_PER_MESSAGE) {
+      return { ok: false, error: `At most ${MAX_IMAGES_PER_MESSAGE} images can be attached to one message.` }
+    }
+
+    let models = this.deps.ollama.knownModels
+    if (!models.some((model) => model.name === request.model)) {
+      const listed = await this.deps.ollama.listModels()
+      if (!listed.ok) return { ok: false, error: listed.error ?? 'Ollama could not be reached.' }
+      models = listed.models
+    }
+    const info = models.find((model) => model.name === request.model)
+    if (!info) return { ok: false, error: `The model "${request.model}" is not installed in Ollama.` }
+    if (!hasCapability(info, 'tools')) {
+      return { ok: false, error: `The model "${request.model}" cannot call tools, so it cannot work as an agent.` }
+    }
+
+    const images: ImageRef[] = []
+    for (const image of request.images) {
+      if (!isSupportedImageMime(image.mime)) return { ok: false, error: `Unsupported image type: ${image.mime}` }
+      const data = Buffer.from(image.dataBase64, 'base64')
+      if (data.length === 0 || data.length > MAX_IMAGE_BYTES) {
+        return { ok: false, error: 'An attached image is empty or larger than 20 MB.' }
+      }
+      images.push(await store.saveImage(session.id, data, image.mime))
+    }
+
+    session.data.mode = request.mode
+    session.data.model = request.model
+    const turn: ActiveTurn = { abort: new AbortController(), approvals: new Map() }
+    this.turns.set(session.id, turn)
+    chats.setRunning(session, true, request.model)
+
+    void this.runTurn(session, turn, { text, images, mode: request.mode, model: request.model }).catch((error) => {
+      console.error('Turn failed unexpectedly:', error)
+    })
+    return { ok: true }
+  }
+
+  private notice(session: ChatSession, turnId: string, level: 'info' | 'warn' | 'error', text: string): void {
+    this.deps.chats.addItem(session, { kind: 'notice', id: randomUUID(), turnId, level, text })
+  }
+
+  private async runTurn(
+    session: ChatSession,
+    turn: ActiveTurn,
+    input: { text: string; images: ImageRef[]; mode: Mode; model: string }
+  ): Promise<void> {
+    const { chats, checkpoints } = this.deps
+    const turnId = randomUUID()
+    const workspace = session.data.meta.workspace
+
+    try {
+      const isFirstMessage = !session.data.items.some((item) => item.kind === 'user')
+      chats.addItem(session, {
+        kind: 'user',
+        id: randomUUID(),
+        turnId,
+        text: input.text,
+        images: input.images,
+        mode: input.mode,
+        model: input.model
+      })
+      session.data.messages.push({
+        role: 'user',
+        content: input.text || 'See the attached image.',
+        imageIds: input.images.length > 0 ? input.images.map((image) => image.id) : undefined,
+        turnId
+      })
+      if (isFirstMessage) chats.setTitle(session, titleFromMessage(input.text, input.images.length > 0))
+      await chats.save(session)
+
+      checkpoints.begin(session.id, turnId, workspace)
+      let model = input.model
+      if (input.images.length > 0) model = await this.applyVisionRule(session, turnId, model)
+
+      await this.stepLoop(session, turn, turnId, input.mode, model)
+    } catch (error) {
+      if (error instanceof AbortedError || turn.abort.signal.aborted) {
+        this.notice(session, turnId, 'info', 'Stopped.')
+      } else {
+        this.notice(session, turnId, 'error', error instanceof Error ? error.message : String(error))
+      }
+    } finally {
+      try {
+        const changed = await checkpoints.finish(session.id, turnId)
+        if (changed.length > 0) {
+          chats.addItem(session, { kind: 'changes', id: randomUUID(), turnId, files: changed, reverted: false })
+        }
+      } catch (error) {
+        console.error('Could not record the checkpoint:', error)
+      }
+      this.turns.delete(session.id)
+      chats.setRunning(session, false, null)
+      await chats.save(session).catch((error) => console.error('Could not save chat:', error))
+    }
+  }
+
+  /** Apply the vision-switch rule after images entered the conversation. Returns the model to continue with. */
+  private async applyVisionRule(session: ChatSession, turnId: string, current: string): Promise<string> {
+    const decision = chooseTurnModel({
+      current,
+      hasNewImages: true,
+      models: await this.models(),
+      fallback: this.deps.store.state.settings.fallbackVisionModel
+    })
+    if (decision.switched) {
+      this.notice(
+        session,
+        turnId,
+        'info',
+        `Switched to ${decision.model} for the rest of this turn because ${current} cannot read images.`
+      )
+      this.deps.chats.setRunning(session, true, decision.model)
+      return decision.model
+    }
+    if (!decision.canSeeImages) {
+      this.notice(
+        session,
+        turnId,
+        'warn',
+        `${current} cannot read images, and no installed model has both vision and tools. The image was not shown to the model. Install a model that has both (for example "ollama pull qwen3.5").`
+      )
+    }
+    return current
+  }
+
+  private async stepLoop(
+    session: ChatSession,
+    turn: ActiveTurn,
+    turnId: string,
+    mode: Mode,
+    startModel: string
+  ): Promise<void> {
+    const { chats, ollama, store } = this.deps
+    const signal = turn.abort.signal
+    const workspace = session.data.meta.workspace
+    const settings = store.state.settings
+    const tools = ollamaToolsForMode(mode)
+    const system = buildSystemPrompt({
+      mode,
+      workspace,
+      topLevel: await describeTopLevel(workspace),
+      date: new Date().toDateString()
+    })
+    const fixedTokens = estimateTextTokens(system) + estimateTextTokens(JSON.stringify(tools))
+
+    let model = startModel
+    let emptyReplies = 0
+    let lastCallKey = ''
+    let identicalCalls = 0
+
+    for (let step = 1; ; step++) {
+      if (signal.aborted) throw new AbortedError()
+      if (step > settings.maxSteps) {
+        this.notice(
+          session,
+          turnId,
+          'warn',
+          `Paused after ${settings.maxSteps} steps. Send "continue" to let the agent keep going, or raise the step limit in Settings.`
+        )
+        return
+      }
+
+      const models = await this.models()
+      const renderOptions: RenderOptions = {
+        vision: hasCapability(models.find((candidate) => candidate.name === model), 'vision'),
+        currentTurnId: turnId
+      }
+      await this.fitContext(session, turnId, model, renderOptions, fixedTokens, signal)
+
+      // fitContext may replace the message list, so it is read from the session each time.
+      const rendered = renderMessages(session.data.messages, renderOptions)
+      const estimated = fixedTokens + estimateRenderedTokens(rendered)
+      const requestMessages: OllamaMessage[] = [{ role: 'system', content: system }]
+      for (const message of rendered) {
+        const out: OllamaMessage = { role: message.role, content: message.content }
+        if (message.thinking) out.thinking = message.thinking
+        if (message.toolCalls) {
+          out.tool_calls = message.toolCalls.map((call) => ({ function: { name: call.name, arguments: call.arguments } }))
+        }
+        if (message.toolName) out.tool_name = message.toolName
+        if (message.imageIds) {
+          const loaded = await Promise.all(message.imageIds.map((id) => store.readImageBase64(session.id, id)))
+          const present = loaded.filter((data): data is string => data !== null)
+          if (present.length > 0) out.images = present
+        }
+        requestMessages.push(out)
+      }
+
+      // The assistant bubble is created when the first text arrives, so tool-only steps add no empty bubble.
+      let assistantId: string | null = null
+      const ensureAssistant = (): string => {
+        if (assistantId) return assistantId
+        assistantId = randomUUID()
+        const item: AssistantItem = {
+          kind: 'assistant',
+          id: assistantId,
+          turnId,
+          text: '',
+          thinking: '',
+          model,
+          mode,
+          streaming: true
+        }
+        chats.addItem(session, item)
+        return assistantId
+      }
+
+      let partialText = ''
+      let result
+      try {
+        result = await ollama.chatStream({
+          model,
+          messages: requestMessages,
+          tools,
+          numCtx: settings.numCtx,
+          signal,
+          onDelta: (delta) => {
+            partialText += delta.text
+            chats.appendAssistant(session, ensureAssistant(), delta)
+          }
+        })
+      } catch (error) {
+        if (assistantId) chats.patchItem(session, assistantId, { streaming: false })
+        // Keep what the model had said so far, so the next turn knows about it.
+        if (partialText.trim()) session.data.messages.push({ role: 'assistant', content: partialText, turnId })
+        throw error
+      }
+
+      if (result.promptTokens > 0) {
+        session.calibration = Math.min(2.5, Math.max(0.5, result.promptTokens / Math.max(1, estimated)))
+        chats.setUsage(session, { promptTokens: result.promptTokens + result.outputTokens, numCtx: settings.numCtx })
+      }
+
+      const text = result.content.trim()
+      const thinking = result.thinking.trim()
+      const calls = normalizeToolCalls(result.toolCalls)
+      if (assistantId) {
+        if (!text && !thinking) chats.removeItem(session, assistantId)
+        else chats.patchItem(session, assistantId, { text, thinking, streaming: false })
+      }
+
+      if (calls.length === 0 && !text) {
+        emptyReplies++
+        if (emptyReplies > MAX_EMPTY_REPLIES) {
+          this.notice(
+            session,
+            turnId,
+            'warn',
+            'The model returned an empty reply several times in a row. Try rephrasing the request or choose another model.'
+          )
+          return
+        }
+        continue
+      }
+
+      session.data.messages.push({
+        role: 'assistant',
+        content: result.content,
+        thinking: result.thinking || undefined,
+        toolCalls: calls.length > 0 ? calls : undefined,
+        turnId
+      })
+
+      if (calls.length === 0) {
+        if (result.doneReason === 'length') {
+          this.notice(session, turnId, 'warn', 'The reply was cut off because the model ran out of context. Raise the context size in Settings or start a new chat.')
+        }
+        if (mode === 'plan' && assistantId) chats.patchItem(session, assistantId, { isPlan: true })
+        return
+      }
+
+      const stepImages: ImageRef[] = []
+      for (const call of calls) {
+        if (signal.aborted) {
+          // Every tool call needs a result, or the stored conversation would be malformed.
+          session.data.messages.push({ role: 'tool', toolName: call.name, content: 'Not run: the user stopped the turn.', turnId })
+          continue
+        }
+        const key = `${call.name} ${JSON.stringify(call.arguments)}`
+        identicalCalls = key === lastCallKey ? identicalCalls + 1 : 1
+        lastCallKey = key
+        const repeated = identicalCalls >= MAX_IDENTICAL_CALLS && call.name !== 'read_command_output'
+
+        const outcome = await this.executeTool(session, turn, turnId, mode, call, repeated)
+        session.data.messages.push({ role: 'tool', toolName: call.name, content: outcome.content, turnId })
+        if (outcome.images) stepImages.push(...outcome.images)
+      }
+
+      if (stepImages.length > 0 && !signal.aborted) {
+        session.data.messages.push({
+          role: 'user',
+          synthetic: 'images',
+          content:
+            'This is the screenshot from screenshot_page. Look at it carefully and compare it with what the user asked for before you continue.',
+          imageIds: stepImages.map((image) => image.id),
+          turnId
+        })
+        model = await this.applyVisionRule(session, turnId, model)
+      }
+
+      await chats.save(session)
+    }
+  }
+
+  private async executeTool(
+    session: ChatSession,
+    turn: ActiveTurn,
+    turnId: string,
+    mode: Mode,
+    call: ModelToolCall,
+    repeated: boolean
+  ): Promise<ToolResult> {
+    const { chats, checkpoints, processes, store } = this.deps
+    const workspace = session.data.meta.workspace
+    const signal = turn.abort.signal
+    const itemId = randomUUID()
+    const item: ToolItem = { kind: 'tool', id: itemId, turnId, name: call.name, args: call.arguments, status: 'running' }
+    chats.addItem(session, item)
+
+    const context: ToolContext = {
+      workspace,
+      signal,
+      processes,
+      tempDir: this.deps.tempDir,
+      recordBeforeWrite: (absPath) => checkpoints.recordBefore(session.id, turnId, absPath),
+      patchItem: (patch) => chats.patchTool(session, itemId, patch),
+      saveImage: (data, mime) => store.saveImage(session.id, data, mime),
+      requestApproval: async ({ command, cwd, background }) => {
+        const approvalId = randomUUID()
+        if (isAllowlisted(command, store.project(workspace).allowlist)) {
+          // No question is asked, but the card still records what ran and where.
+          chats.patchTool(session, itemId, { approval: { id: approvalId, command, cwd, background, allowPrefix: null } })
+          return 'run'
+        }
+        if (signal.aborted) return 'reject'
+        const allowPrefix = derivePrefix(command)
+        chats.patchTool(session, itemId, {
+          status: 'awaiting-approval',
+          approval: { id: approvalId, command, cwd, background, allowPrefix }
+        })
+        const decision = await new Promise<ApprovalDecision>((resolve) => {
+          turn.approvals.set(approvalId, resolve)
+          signal.addEventListener('abort', () => resolve('reject'), { once: true })
+        })
+        turn.approvals.delete(approvalId)
+        if (decision === 'always' && allowPrefix) {
+          store.update((state) => {
+            const project = (state.projects[workspace] ??= { allowlist: [], lastChatId: null })
+            if (!project.allowlist.includes(allowPrefix)) project.allowlist.push(allowPrefix)
+          })
+          this.deps.onAllowlistChanged?.(workspace)
+        }
+        chats.patchTool(session, itemId, { status: decision === 'reject' ? 'rejected' : 'running' })
+        return decision === 'always' ? 'run' : decision
+      }
+    }
+
+    let result: ToolResult
+    try {
+      if (!isKnownTool(call.name)) {
+        throw new ToolError(`There is no tool named "${call.name}". The available tools are: ${toolNamesForMode(mode).join(', ')}.`)
+      }
+      if (!isToolAllowed(mode, call.name)) {
+        throw new ToolError(
+          `${call.name} is not available in ${MODE_LABELS[mode]} mode. Only these tools can be used now: ${toolNamesForMode(mode).join(', ')}.`
+        )
+      }
+      if (repeated) {
+        throw new ToolError(
+          `You have now made this exact ${call.name} call ${MAX_IDENTICAL_CALLS} times in a row. It was not run again. Use what you already know, try a different approach, or tell the user what is blocking you.`
+        )
+      }
+      const tool = getTool(call.name)
+      if (!tool) throw new ToolError(`The tool "${call.name}" is not implemented.`)
+      result = await stoppable(tool.run(call.arguments, context), signal)
+    } catch (error) {
+      if (error instanceof ToolError || error instanceof PathError) {
+        result = { content: `Error: ${error.message}`, isError: true }
+      } else {
+        const message = error instanceof Error ? error.message : String(error)
+        result = { content: `Error: ${call.name} failed: ${message}`, isError: true }
+      }
+    }
+
+    const current = session.data.items.find((candidate) => candidate.id === itemId) as ToolItem | undefined
+    const patch: Partial<ToolItem> = {
+      status: result.rejected ? 'rejected' : result.isError ? 'error' : 'done'
+    }
+    // A background command reports its own state later; don't overwrite a summary it already set.
+    if (result.summary && !(current?.processId && current.processRunning === false)) patch.summary = result.summary
+    if (result.display !== undefined) patch.output = result.display.slice(0, UI_OUTPUT_LIMIT)
+    else if (result.isError && !result.rejected && !current?.output) patch.output = result.content
+    if (result.images?.length) patch.images = result.images
+    chats.patchTool(session, itemId, patch)
+    return result
+  }
+
+  /**
+   * Keep the prompt inside the context window: first shorten old tool
+   * results, then replace the oldest part of the conversation by a summary.
+   */
+  private async fitContext(
+    session: ChatSession,
+    turnId: string,
+    model: string,
+    renderOptions: RenderOptions,
+    fixedTokens: number,
+    signal: AbortSignal
+  ): Promise<void> {
+    const { ollama, store } = this.deps
+    const numCtx = store.state.settings.numCtx
+    const budget = Math.floor(numCtx * CONTEXT_FILL_LIMIT)
+    const estimate = (messages: readonly ModelMessage[]): number =>
+      Math.ceil((fixedTokens + estimateRenderedTokens(renderMessages(messages, renderOptions))) * session.calibration)
+
+    if (estimate(session.data.messages) <= budget) return
+
+    const shortened = shortenOldToolResults(session.data.messages, 8)
+    if (shortened.changed) session.data.messages = shortened.messages
+    if (estimate(session.data.messages) <= budget) return
+
+    const keepTailTokens = Math.floor((budget * 0.4) / session.calibration)
+    const cut = findSummaryCut(session.data.messages, renderOptions, keepTailTokens)
+    if (cut <= 0) return
+    const old = session.data.messages.slice(0, cut)
+    const recent = session.data.messages.slice(cut)
+
+    let summary = ''
+    try {
+      summary = await ollama.chatOnce({
+        model,
+        numCtx,
+        signal,
+        disableThinking: true,
+        messages: [
+          { role: 'system', content: SUMMARY_SYSTEM_PROMPT },
+          { role: 'user', content: transcriptForSummary(old, Math.floor(numCtx * 0.5 * 3)) }
+        ]
+      })
+    } catch (error) {
+      if (error instanceof AbortedError) throw error
+      summary = ''
+    }
+    if (summary.trim()) {
+      session.data.messages = [summaryMessage(summary, turnId), ...recent]
+      this.notice(session, turnId, 'info', "Older parts of this conversation were summarised to fit the model's context window.")
+    } else {
+      // Summarising failed; dropping the oldest messages is better than letting Ollama cut the prompt blindly.
+      session.data.messages = recent
+      this.notice(session, turnId, 'warn', "Older parts of this conversation were dropped to fit the model's context window.")
+    }
+  }
+
+  /** Undo the file edits of a turn and of every later turn. */
+  async revertTurn(chatId: string, turnId: string): Promise<SendResult> {
+    const { chats, checkpoints } = this.deps
+    const session = await chats.get(chatId)
+    if (!session) return { ok: false, error: 'This chat no longer exists.' }
+    if (session.running) return { ok: false, error: 'Stop the agent before reverting changes.' }
+
+    const changeItems = session.data.items.filter((item) => item.kind === 'changes')
+    const index = changeItems.findIndex((item) => item.turnId === turnId)
+    if (index === -1) return { ok: false, error: 'There are no recorded changes for this turn.' }
+    // Later turns built on this one, so their edits are undone too, newest first.
+    const targets = changeItems.slice(index).filter((item) => !item.reverted).reverse()
+    if (targets.length === 0) return { ok: true }
+
+    try {
+      const restored = await checkpoints.revert(
+        chatId,
+        targets.map((item) => item.turnId),
+        session.data.meta.workspace
+      )
+      for (const item of targets) chats.patchItem(session, item.id, { reverted: true })
+      session.data.messages.push({
+        role: 'user',
+        synthetic: 'note',
+        turnId,
+        content: `[Note from the app: the user reverted earlier file changes. These files are back to the state they had before: ${restored.join(', ')}. Read them again before relying on their content.]`
+      })
+      await chats.save(session)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+}

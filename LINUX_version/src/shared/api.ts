@@ -1,0 +1,55 @@
+import type {
+  AgentEvent,
+  ApprovalDecision,
+  Bootstrap,
+  ChatMeta,
+  ChatSnapshot,
+  DirEntry,
+  FileView,
+  Mode,
+  ModelListResult,
+  SendRequest,
+  SendResult,
+  Settings,
+  TurnDiff,
+  WorkspaceState
+} from './types'
+
+/** The bridge exposed to the renderer as `window.api`. Every call goes over IPC to the main process. */
+export interface Api {
+  getBootstrap(): Promise<Bootstrap>
+
+  /** Shows the folder picker. Resolves to null when the user cancels. */
+  pickWorkspace(): Promise<WorkspaceState | null>
+  openWorkspace(path: string): Promise<WorkspaceState>
+  closeWorkspace(): Promise<void>
+  listDir(relPath: string): Promise<DirEntry[]>
+  readFile(relPath: string): Promise<FileView>
+
+  listModels(): Promise<ModelListResult>
+  updateSettings(patch: Partial<Settings>): Promise<Settings>
+  rememberSelection(mode: Mode, model: string | null): Promise<void>
+  removeAllowlistEntry(prefix: string): Promise<string[]>
+  getAllowlist(): Promise<string[]>
+
+  listChats(): Promise<ChatMeta[]>
+  createChat(): Promise<ChatSnapshot>
+  loadChat(chatId: string): Promise<ChatSnapshot | null>
+  deleteChat(chatId: string): Promise<void>
+
+  sendMessage(request: SendRequest): Promise<SendResult>
+  stopTurn(chatId: string): Promise<void>
+  respondApproval(approvalId: string, decision: ApprovalDecision): Promise<void>
+  stopProcess(processId: string): Promise<void>
+  openInTerminal(command: string, cwd: string): Promise<void>
+
+  revertTurn(chatId: string, turnId: string): Promise<SendResult>
+  getTurnDiff(chatId: string, turnId: string, path: string): Promise<TurnDiff | null>
+
+  onEvent(listener: (event: AgentEvent) => void): () => void
+
+  /** "linux" for this build. The window uses it to drop the Mac title-bar layout. */
+  platform: string
+}
+
+export const IPC_EVENT_CHANNEL = 'agent:event'
