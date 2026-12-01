@@ -4,7 +4,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/wondergeorge/george-coder/releases/latest"><strong>Download for Linux</strong></a>
+  <a href="https://github.com/wondergeorge/george-coder/releases/latest"><strong>Download</strong></a>
   &nbsp;·&nbsp;
   <a href="https://wonder-george.com">Wonder George</a>
 </p>
@@ -40,7 +40,17 @@ The agent stays inside the project folder. It can read and edit files, run comma
 
 ## Download
 
-The Linux app is ready. This page distributes the application, not the source code.
+Downloads for macOS and Linux are below. This page distributes the application.
+
+**macOS, Apple Silicon**
+
+[George Coder 0.1.0](https://github.com/wondergeorge/george-coder/releases/download/v0.1.0/George-Coder-0.1.0-mac-arm64.dmg)
+
+Open the disk image and drag George Coder to Applications. macOS will refuse the first launch because the app is not notarized. Right-click it, choose Open, then Open again. If it still says the app is damaged:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/George Coder.app"
+```
 
 **Linux, 64-bit**
 
