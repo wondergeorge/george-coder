@@ -1,23 +1,60 @@
-# George Coder
+<p align="center">
+  <strong>Your code. Your models. Your keys.</strong><br>
+  Agentic development without Cursor, Copilot, or a seat on someone else's platform.
+</p>
 
-George Coder was developed by [Wonder George](https://wonder-george.com).
+<p align="center">
+  <a href="https://github.com/wondergeorge/george-coder/releases/latest"><strong>Download for Linux</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://wonder-george.com">Wonder George</a>
+</p>
 
-Download the Linux app from the [latest release](https://github.com/wondergeorge/george-coder/releases/latest).
+---
 
-This page distributes the application. It does not contain the source code.
+George Coder is a desktop coding agent for developers who want the work done on their terms.
 
-## Install on Linux
+You describe the change. The agent reads the project, writes the code, runs it, and checks the result. Use a model running on your own machine, or call an API with a key you already have. There is no subscription to George Coder and no account standing between you and the model.
 
-1. Download `George-Coder-0.1.0-linux-x64.AppImage` from the release.
-2. Mark it as executable and start it:
+## Built for people leaving the rented tools
+
+Cursor, Copilot, and the other hosted agents are convenient until the plan changes, the model is chosen for you, or the code has to stay put.
+
+George Coder is the quieter arrangement:
+
+- **Local models.** Run the agent on Ollama, LM Studio, or MLX. The model call never has to leave your computer.
+- **Your own API keys.** Prefer a hosted model? Add your key for OpenAI, Anthropic, DeepSeek, Mistral, Google, or Grok. The key stays in the app and is used only to call the provider you picked.
+- **Split the job.** One model can talk to you, another can write the code, and a third can check the work.
+- **Commercial use is allowed.** Use it for client work and for your own products.
+
+## An agent, not a chat box
+
+Open a project and tell it what you want.
+
+| Mode | What happens |
+| --- | --- |
+| **Plan** | It reads the project and writes a plan. Nothing is changed. |
+| **Develop** | It builds what you asked for, then checks that it works. |
+| **Debug** | It finds what is going wrong and fixes it. |
+
+The agent stays inside the project folder. It can read and edit files, run commands, and look at a page it just served. Shell commands wait for your approval, and you can allow the ones you trust so it keeps moving.
+
+## Download
+
+The Linux app is ready. This page distributes the application, not the source code.
+
+**Linux, 64-bit**
+
+[George Coder 0.1.0 AppImage](https://github.com/wondergeorge/george-coder/releases/download/v0.1.0/George-Coder-0.1.0-linux-x64.AppImage)
 
 ```bash
 chmod +x George-Coder-0.1.0-linux-x64.AppImage
 ./George-Coder-0.1.0-linux-x64.AppImage
 ```
 
+A local model needs [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai), or MLX running on the same machine. An API model needs only the key from that provider.
+
 ## License
 
-George Coder is covered by the [Wonder George Use License](LICENSE).
+George Coder was developed by [Wonder George](https://wonder-george.com) under the [Wonder George Use License](LICENSE).
 
 You may use it commercially. You may not modify it, and you may not sell or resell it.
