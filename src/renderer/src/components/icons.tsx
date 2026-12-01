@@ -81,8 +81,21 @@ export const HistoryIcon = (props: IconProps) => (
 
 export const GearIcon = (props: IconProps) => (
   <Icon {...props}>
-    <circle cx="8" cy="8" r="2" />
-    <path d="M8 1.800v1.600M8 12.600v1.600M1.800 8h1.600M12.600 8h1.600M3.600 3.600l1.100 1.100M11.300 11.300l1.100 1.100M3.600 12.400l1.100-1.100M11.300 4.700l1.100-1.100" />
+    <path d="M6.6 1.7h2.8l.3 1.3c.4.1.7.3 1 .5l1.3-.6 1.4 1.4-.6 1.3c.2.3.4.6.5 1l1.3.3v2.8l-1.3.3c-.1.4-.3.7-.5 1l.6 1.3-1.4 1.4-1.3-.6c-.3.2-.6.4-1 .5l-.3 1.3H6.6l-.3-1.3a3.4 3.4 0 0 1-1-.5l-1.3.6-1.4-1.4.6-1.3a3.4 3.4 0 0 1-.5-1l-1.3-.3V6.8l1.3-.3c.1-.4.3-.7.5-1l-.6-1.3 1.4-1.4 1.3.6c.3-.2.6-.4 1-.5z" />
+    <circle cx="8" cy="8" r="1.85" />
+  </Icon>
+)
+
+export const SunIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <circle cx="8" cy="8" r="2.4" />
+    <path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M3.6 12.4l1.1-1.1M11.3 4.7l1.1-1.1" />
+  </Icon>
+)
+
+export const MoonIcon = (props: IconProps) => (
+  <Icon {...props}>
+    <path d="M10.2 2.2a5.6 5.6 0 1 0 3.6 9.6 4.6 4.6 0 0 1-3.6-9.6z" />
   </Icon>
 )
 

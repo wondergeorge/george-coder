@@ -207,7 +207,8 @@ try {
   await shot(page, '05-background.png')
 
   await page.getByRole('button', { name: 'Settings' }).click()
-  await page.waitForSelector('.modal')
+  await page.waitForSelector('.settings-page')
+  await page.getByRole('button', { name: 'Commands', exact: true }).click()
   check((await page.locator('.allowlist').textContent()).includes('echo'), 'the allowed command is listed in Settings')
   await shot(page, '06-settings-allowlist.png')
   await page.getByRole('button', { name: 'Close settings' }).click()

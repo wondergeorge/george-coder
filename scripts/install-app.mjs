@@ -1,14 +1,14 @@
 // Copies the packaged app to the Applications folder (or another folder) and
 // signs it there. Run "pnpm package" first.
 //
-//   pnpm install-app              -> /Applications/Local Cursor.app
-//   pnpm install-app --to DIR     -> DIR/Local Cursor.app
+//   pnpm install-app              -> /Applications/George Coder.app
+//   pnpm install-app --to DIR     -> DIR/George Coder.app
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const APP_NAME = 'Local Cursor.app'
+const APP_NAME = 'George Coder.app'
 const BUNDLE_ID = 'local.cursor.agent'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 

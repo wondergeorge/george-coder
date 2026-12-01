@@ -88,8 +88,8 @@ try {
     await page.locator('.chat-title').click()
 
     await page.getByRole('button', { name: 'Settings' }).click()
-    await page.waitForSelector('.modal')
-    const labels = await page.locator('.modal .field-label').allTextContents()
+    await page.waitForSelector('.settings-page')
+    const labels = await page.locator('.settings-page .field-label').allTextContents()
     check(labels.includes('Context size') && labels.includes('Model for images'), `settings show ${labels.join(', ')}`)
     await shot(page, '05-settings.png')
     await page.getByRole('button', { name: 'Close settings' }).click()

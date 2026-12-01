@@ -14,6 +14,9 @@ function loadMonaco(): Promise<MonacoModule> {
 
 /** Read-only Monaco editor showing one file. */
 function CodeView({ path, content }: { path: string; content: string }) {
+  const theme = useApp((state) => state.settings.theme)
+  const themeRef = useRef(theme)
+  themeRef.current = theme
   const container = useRef<HTMLDivElement>(null)
   const handle = useRef<{ show(path: string, content: string): void; dispose(): void } | null>(null)
   const latest = useRef({ path, content })
@@ -25,9 +28,9 @@ function CodeView({ path, content }: { path: string; content: string }) {
   useEffect(() => {
     let disposed = false
     loadMonaco()
-      .then(({ monaco, THEME, SHARED_OPTIONS, languageForPath }) => {
+      .then(({ monaco, themeId, SHARED_OPTIONS, languageForPath }) => {
         if (disposed || !container.current) return
-        const editor = monaco.editor.create(container.current, { ...SHARED_OPTIONS, theme: THEME })
+        const editor = monaco.editor.create(container.current, { ...SHARED_OPTIONS, theme: themeId(themeRef.current) })
         let shownPath: string | null = null
         const show = (nextPath: string, nextContent: string): void => {
           const current = editor.getModel()
@@ -60,6 +63,10 @@ function CodeView({ path, content }: { path: string; content: string }) {
   }, [])
 
   useEffect(() => {
+    void loadMonaco().then(({ monaco, themeId }) => monaco.editor.setTheme(themeId(theme)))
+  }, [theme])
+
+  useEffect(() => {
     handle.current?.show(path, content)
   }, [path, content])
 
@@ -69,19 +76,22 @@ function CodeView({ path, content }: { path: string; content: string }) {
 
 /** Read-only side-by-side diff of a file before and after a turn. */
 function DiffView({ path, before, after }: { path: string; before: string; after: string }) {
+  const theme = useApp((state) => state.settings.theme)
+  const themeRef = useRef(theme)
+  themeRef.current = theme
   const container = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     let disposed = false
     let dispose = (): void => {}
-    void loadMonaco().then(({ monaco, THEME, SHARED_OPTIONS, languageForPath }) => {
+    void loadMonaco().then(({ monaco, themeId, SHARED_OPTIONS, languageForPath }) => {
       if (disposed || !container.current) return
       const language = languageForPath(path)
       const original = monaco.editor.createModel(before, language)
       const modified = monaco.editor.createModel(after, language)
       const editor = monaco.editor.createDiffEditor(container.current, {
         ...SHARED_OPTIONS,
-        theme: THEME,
+        theme: themeId(themeRef.current),
         originalEditable: false,
         renderSideBySide: true,
         useInlineViewWhenSpaceIsLimited: true,
@@ -99,6 +109,10 @@ function DiffView({ path, before, after }: { path: string; before: string; after
       dispose()
     }
   }, [path, before, after])
+
+  useEffect(() => {
+    void loadMonaco().then(({ monaco, themeId }) => monaco.editor.setTheme(themeId(theme)))
+  }, [theme])
 
   return <div className="viewer-editor" ref={container} />
 }

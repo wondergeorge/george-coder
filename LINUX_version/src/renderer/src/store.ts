@@ -11,6 +11,7 @@ import type {
   Mode,
   ModelInfo,
   NewImage,
+  ProviderId,
   Settings,
   WorkspaceState
 } from '@shared/types'
@@ -47,6 +48,9 @@ interface AppState {
   viewerVersion: number
 
   settingsOpen: boolean
+  /** Which part of Settings to show, when opened from the model menu. */
+  settingsSection: 'models' | null
+  providerKeys: Partial<Record<ProviderId, boolean>>
   toast: string | null
 
   init(): Promise<void>
@@ -57,7 +61,10 @@ interface AppState {
   setMode(mode: Mode): void
   setModel(model: string): void
   updateSettings(patch: Partial<Settings>): Promise<void>
+  setApiKey(provider: ProviderId, key: string): Promise<boolean>
+  fetchProviderModels(provider: ProviderId): Promise<string | null>
   removeAllowlistEntry(prefix: string): Promise<void>
+  setAllowlist(prefixes: string[]): Promise<void>
   newChat(): Promise<void>
   selectChat(chatId: string): Promise<void>
   deleteChat(chatId: string): Promise<void>
@@ -70,7 +77,7 @@ interface AppState {
   openFile(path: string): void
   openDiff(turnId: string, path: string): void
   closeViewer(): void
-  setSettingsOpen(open: boolean): void
+  setSettingsOpen(open: boolean, section?: 'models' | null): void
   showToast(message: string | null): void
 }
 
@@ -79,6 +86,12 @@ const api = window.api
 /** Models that can act as the agent need tool calling. */
 export function isAgentModel(model: ModelInfo): boolean {
   return model.capabilities.includes('tools')
+}
+
+/** Null means every local Ollama model is on. An explicit list is exactly those names. */
+export function isSwitchedOn(model: ModelInfo, enabled: string[] | null): boolean {
+  if (enabled === null) return (model.provider ?? 'ollama') === 'ollama'
+  return enabled.includes(model.name)
 }
 
 function pickModel(models: ModelInfo[], ...preferred: (string | null)[]): string | null {
@@ -200,6 +213,8 @@ export const useApp = create<AppState>((set, get) => {
     viewer: null,
     viewerVersion: 0,
     settingsOpen: false,
+    settingsSection: null,
+    providerKeys: {},
     toast: null,
 
     async init() {
@@ -211,6 +226,7 @@ export const useApp = create<AppState>((set, get) => {
         settings: bootstrap.settings,
         recentWorkspaces: bootstrap.recentWorkspaces,
         imageBaseUrl: bootstrap.imageBaseUrl,
+        providerKeys: bootstrap.providerKeys,
         mode: bootstrap.lastMode,
         model: bootstrap.lastModel,
         ollamaHost: bootstrap.settings.ollamaHost
@@ -273,13 +289,31 @@ export const useApp = create<AppState>((set, get) => {
 
     async updateSettings(patch) {
       const previousHost = get().settings.ollamaHost
+      const previousRuntime = get().settings.localRuntime
       const settings = await api.updateSettings(patch)
       set({ settings })
-      if (settings.ollamaHost !== previousHost) await get().refreshModels()
+      if (settings.ollamaHost !== previousHost || settings.localRuntime !== previousRuntime) await get().refreshModels()
+    },
+
+    async setApiKey(provider, key) {
+      const saved = await api.setApiKey(provider, key)
+      set({ providerKeys: { ...get().providerKeys, [provider]: saved } })
+      return saved
+    },
+
+    async fetchProviderModels(provider) {
+      const result = await api.fetchProviderModels(provider)
+      if (!result.ok) return result.error ?? 'The model list could not be loaded.'
+      await get().refreshModels()
+      return null
     },
 
     async removeAllowlistEntry(prefix) {
       set({ allowlist: await api.removeAllowlistEntry(prefix) })
+    },
+
+    async setAllowlist(prefixes) {
+      set({ allowlist: await api.setAllowlist(prefixes) })
     },
 
     async newChat() {
@@ -303,7 +337,7 @@ export const useApp = create<AppState>((set, get) => {
       const state = get()
       if (!state.workspace) return false
       if (!state.model) {
-        set({ toast: 'Choose a model first. If the list is empty, make sure Ollama is running and has a model with tool support.' })
+        set({ toast: 'Choose a model first.' })
         return false
       }
       const mode = modeOverride ?? state.mode
@@ -375,8 +409,8 @@ export const useApp = create<AppState>((set, get) => {
       set({ viewer: null })
     },
 
-    setSettingsOpen(open) {
-      set({ settingsOpen: open })
+    setSettingsOpen(open, section = null) {
+      set({ settingsOpen: open, settingsSection: open ? section : null })
       if (open) void api.getAllowlist().then((allowlist) => set({ allowlist })).catch(() => {})
     },
 

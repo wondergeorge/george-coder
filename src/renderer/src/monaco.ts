@@ -24,23 +24,46 @@ monaco.typescript.typescriptDefaults.setDiagnosticsOptions({ noSemanticValidatio
 monaco.typescript.javascriptDefaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: true })
 monaco.json.jsonDefaults.setDiagnosticsOptions({ validate: false })
 
-export const THEME = 'local-cursor-dark'
+export const THEME_LIGHT = 'george-coder-light'
+export const THEME_DARK = 'george-coder-dark'
+/** Kept for callers that still want the light editor theme by name. */
+export const THEME = THEME_LIGHT
 
-monaco.editor.defineTheme(THEME, {
+monaco.editor.defineTheme(THEME_LIGHT, {
+  base: 'vs',
+  inherit: true,
+  rules: [],
+  colors: {
+    'editor.background': '#ffffff',
+    'editorGutter.background': '#ffffff',
+    'editor.lineHighlightBackground': '#fff4f0',
+    'editorLineNumber.foreground': '#b0b8c8',
+    'diffEditor.insertedTextBackground': '#1c9a5f22',
+    'diffEditor.removedTextBackground': '#d6455022',
+    'scrollbarSlider.background': '#c5cedc88',
+    'scrollbarSlider.hoverBackground': '#aeb8c9'
+  }
+})
+
+monaco.editor.defineTheme(THEME_DARK, {
   base: 'vs-dark',
   inherit: true,
   rules: [],
   colors: {
-    'editor.background': '#1b1c21',
-    'editorGutter.background': '#1b1c21',
-    'editor.lineHighlightBackground': '#22242b',
-    'editorLineNumber.foreground': '#555a68',
-    'diffEditor.insertedTextBackground': '#3fb95033',
-    'diffEditor.removedTextBackground': '#f8514933',
-    'scrollbarSlider.background': '#ffffff1a',
-    'scrollbarSlider.hoverBackground': '#ffffff2a'
+    'editor.background': '#1c1f27',
+    'editorGutter.background': '#1c1f27',
+    'editor.lineHighlightBackground': '#fe330a14',
+    'editorLineNumber.foreground': '#6d7586',
+    'diffEditor.insertedTextBackground': '#3dbe7a33',
+    'diffEditor.removedTextBackground': '#ff6b7433',
+    'scrollbarSlider.background': '#4a516088',
+    'scrollbarSlider.hoverBackground': '#6a7284'
   }
 })
+
+export function themeId(theme: 'light' | 'dark'): string {
+  return theme === 'dark' ? THEME_DARK : THEME_LIGHT
+}
 
 export const SHARED_OPTIONS: monaco.editor.IEditorOptions = {
   readOnly: true,

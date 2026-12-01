@@ -1,4 +1,4 @@
-import { MODES, MODE_DESCRIPTIONS, MODE_LABELS } from '@shared/types'
+import { MODES, MODE_LABELS } from '@shared/types'
 import { useApp } from '../store'
 import { Dropdown } from './Dropdown'
 import { CheckIcon, ChevronDown } from './icons'
@@ -38,7 +38,6 @@ export function ModeSelector({ disabled }: { disabled?: boolean }) {
               <span className="mode-dot" />
               <span className="menu-item-text">
                 <span className="menu-item-title">{MODE_LABELS[option]}</span>
-                <span className="menu-item-sub">{MODE_DESCRIPTIONS[option]}</span>
               </span>
               {option === mode && <CheckIcon size={14} />}
             </button>

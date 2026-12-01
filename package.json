@@ -1,6 +1,6 @@
 {
   "name": "local-cursor",
-  "productName": "Local Cursor",
+  "productName": "George Coder",
   "version": "0.1.0",
   "description": "A local agentic development app: chat with an Ollama-powered coding agent that builds, runs and checks its own work.",
   "private": true,
@@ -24,7 +24,7 @@
   },
   "build": {
     "appId": "local.cursor.agent",
-    "productName": "Local Cursor",
+    "productName": "George Coder",
     "directories": {
       "output": "dist",
       "buildResources": "build"

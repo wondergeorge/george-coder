@@ -11,19 +11,41 @@ export const MODE_LABELS: Record<Mode, string> = {
 }
 
 export const MODE_DESCRIPTIONS: Record<Mode, string> = {
-  plan: 'Reads the project and writes a plan. Changes nothing.',
-  develop: 'Builds what you ask for, then checks its own work.',
-  debug: 'Finds the cause of a bug with evidence before fixing it.'
+  plan: 'Look around and write a plan first. Nothing gets changed.',
+  develop: 'Build what you describe, then check that it works.',
+  debug: 'Find what is going wrong, then fix it.'
 }
 
 // ---------------------------------------------------------------- models
 
+export type ProviderId = 'ollama' | 'openai' | 'anthropic' | 'deepseek' | 'mistral' | 'google' | 'grok'
+
+/** A program on this Mac that serves local models. */
+export type LocalRuntime = 'ollama' | 'lmstudio' | 'mlx'
+
+export const LOCAL_RUNTIMES: readonly { id: LocalRuntime; label: string; host: string }[] = [
+  { id: 'ollama', label: 'Ollama', host: 'http://localhost:11434' },
+  { id: 'lmstudio', label: 'LM Studio', host: 'http://localhost:1234/v1' },
+  { id: 'mlx', label: 'MLX', host: 'http://localhost:8080/v1' }
+]
+
+export const API_PROVIDERS: { id: Exclude<ProviderId, 'ollama'>; label: string }[] = [
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'anthropic', label: 'Anthropic' },
+  { id: 'deepseek', label: 'DeepSeek' },
+  { id: 'mistral', label: 'Mistral' },
+  { id: 'google', label: 'Google' },
+  { id: 'grok', label: 'Grok' }
+]
+
 export interface ModelInfo {
   name: string
+  /** Where the model runs. Missing means a local Ollama model. */
+  provider?: ProviderId
   sizeBytes: number
   parameterSize: string
   quantization: string
-  /** Ollama capability names, e.g. "completion", "tools", "vision", "thinking". */
+  /** Capability names, e.g. "completion", "tools", "vision", "thinking". */
   capabilities: string[]
   contextLength: number | null
 }
@@ -39,19 +61,36 @@ export interface ModelListResult {
 
 export interface Settings {
   ollamaHost: string
+  /** Which local program serves the models on this Mac. */
+  localRuntime: LocalRuntime
   /** Context window requested from Ollama, in tokens. */
   numCtx: number
   /** Maximum number of model calls in one turn before the agent pauses. */
   maxSteps: number
   /** Model used for a turn when images are involved and the selected model cannot read them. */
   fallbackVisionModel: string | null
+  /**
+   * Models the user has switched on, as stored names (`coder`, `openai/gpt-4.1`).
+   * Null means every local Ollama model is on and no API model is.
+   */
+  enabledModelIds: string[] | null
+  /** Model that writes code and runs commands. Null means the model that talks to you does it. */
+  coderModel: string | null
+  /** Model that checks the result against the request. Null means that separate check is skipped. */
+  checkerModel: string | null
+  theme: 'light' | 'dark'
 }
 
 export const DEFAULT_SETTINGS: Settings = {
   ollamaHost: 'http://localhost:11434',
+  localRuntime: 'ollama',
   numCtx: 32768,
   maxSteps: 40,
-  fallbackVisionModel: null
+  fallbackVisionModel: null,
+  enabledModelIds: null,
+  coderModel: null,
+  checkerModel: null,
+  theme: 'light'
 }
 
 // ------------------------------------------------------------- workspace
@@ -228,6 +267,8 @@ export interface Bootstrap {
   lastModel: string | null
   /** Base URL for chat images, e.g. "app://chat-image". */
   imageBaseUrl: string
+  /** Which API providers have a key saved. The key itself never leaves the main process. */
+  providerKeys: Partial<Record<ProviderId, boolean>>
 }
 
 export interface WorkspaceState {

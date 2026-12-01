@@ -17,9 +17,9 @@ const MAX_ATTACHMENTS = 8
 const ACCEPTED_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp']
 
 const PLACEHOLDERS: Record<Mode, string> = {
-  plan: 'Describe what you want planned',
-  develop: 'Describe what you want built',
-  debug: 'Describe what goes wrong'
+  plan: 'What should we figure out first?',
+  develop: 'What should we build?',
+  debug: "What isn't working?"
 }
 
 /** Every attachment is re-encoded as PNG, downscaled if needed, because that is what all vision models accept. */

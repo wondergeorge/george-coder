@@ -447,6 +447,44 @@ describe('a conversation that outgrows the context window', () => {
   })
 })
 
+describe('three jobs', () => {
+  it('keeps today’s loop when the talking model also writes the code', async () => {
+    h.ollama.script = [call('write_file', { path: 'a.txt', content: 'a' }), say('Done.')]
+    await h.send('Write a file')
+    await h.finished()
+    const offered = (h.ollama.requests[0].tools ?? []).map((tool) => tool.function.name)
+    expect(offered).toContain('write_file')
+    expect(offered).not.toContain('write_code')
+    expect(h.ollama.requests).toHaveLength(2)
+  })
+
+  it('hands file edits to the coding model and brings the summary back', async () => {
+    h.store.update((state) => {
+      state.settings.coderModel = 'writer'
+    })
+    h.ollama.knownModels = [model('coder', ['completion', 'tools']), model('writer', ['completion', 'tools'])]
+    h.ollama.script = [
+      call('write_code', { task: 'Create hello.txt' }),
+      call('write_file', { path: 'hello.txt', content: 'hi' }),
+      say('Created hello.txt.'),
+      say('Done. hello.txt now says hi.')
+    ]
+    await h.send('Make a hello file')
+    await h.finished()
+
+    const offered = (h.ollama.requests[0].tools ?? []).map((tool) => tool.function.name)
+    expect(offered).toContain('write_code')
+    expect(offered).not.toContain('write_file')
+    expect(h.ollama.requests[0].model).toBe('coder')
+    expect(h.ollama.requests[1].model).toBe('writer')
+    expect((h.ollama.requests[1].tools ?? []).map((tool) => tool.function.name)).toContain('write_file')
+    expect(h.ollama.requests[3].model).toBe('coder')
+    expect(readFileSync(path.join(h.workspace, 'hello.txt'), 'utf8')).toBe('hi')
+    expect(h.tools().map((item) => item.name)).toEqual(['write_code', 'write_file'])
+    expect(h.tools()[0].output).toContain('Created hello.txt.')
+  })
+})
+
 describe('sending', () => {
   it('rejects a model that cannot call tools', async () => {
     h.ollama.knownModels = [model('chatty', ['completion'])]

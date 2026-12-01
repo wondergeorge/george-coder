@@ -8,6 +8,7 @@ import type {
   FileView,
   Mode,
   ModelListResult,
+  ProviderId,
   SendRequest,
   SendResult,
   Settings,
@@ -28,8 +29,14 @@ export interface Api {
 
   listModels(): Promise<ModelListResult>
   updateSettings(patch: Partial<Settings>): Promise<Settings>
+  /** Save or clear an API key. The key is not returned. */
+  setApiKey(provider: ProviderId, key: string): Promise<boolean>
+  /** Fetch the models a saved key can use. */
+  fetchProviderModels(provider: ProviderId): Promise<ModelListResult>
   rememberSelection(mode: Mode, model: string | null): Promise<void>
   removeAllowlistEntry(prefix: string): Promise<string[]>
+  /** Replace the project's command allowlist. Each entry is stored as a safe prefix. */
+  setAllowlist(prefixes: string[]): Promise<string[]>
   getAllowlist(): Promise<string[]>
 
   listChats(): Promise<ChatMeta[]>

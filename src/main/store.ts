@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { DEFAULT_SETTINGS, MODES } from '@shared/types'
-import type { ChatMeta, ImageRef, Mode, Settings } from '@shared/types'
+import type { ChatMeta, ImageRef, Mode, ModelInfo, ProviderId, Settings } from '@shared/types'
+import { isApiProvider, type ApiProviderId } from './providers/models'
 import type { ChatData } from './chatTypes'
 
 export interface ProjectState {
@@ -19,6 +20,10 @@ export interface PersistedState {
   lastMode: Mode
   lastModel: string | null
   projects: Record<string, ProjectState>
+  /** API keys. Kept in this file on the Mac; never sent to the window. */
+  apiKeys: Partial<Record<ApiProviderId, string>>
+  /** Models last returned by each provider, so the list is there after a restart. */
+  modelCatalog: Partial<Record<ApiProviderId, ModelInfo[]>>
 }
 
 const CHAT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -48,7 +53,9 @@ function defaultState(): PersistedState {
     lastWorkspace: null,
     lastMode: 'develop',
     lastModel: null,
-    projects: {}
+    projects: {},
+    apiKeys: {},
+    modelCatalog: {}
   }
 }
 
@@ -58,6 +65,9 @@ export function sanitizeSettings(input: Partial<Settings>, base: Settings): Sett
   if (typeof input.ollamaHost === 'string' && /^https?:\/\/\S+$/.test(input.ollamaHost.trim())) {
     out.ollamaHost = input.ollamaHost.trim().replace(/\/+$/, '')
   }
+  if (input.localRuntime === 'ollama' || input.localRuntime === 'lmstudio' || input.localRuntime === 'mlx') {
+    out.localRuntime = input.localRuntime
+  }
   if (typeof input.numCtx === 'number' && Number.isFinite(input.numCtx)) {
     out.numCtx = Math.min(262144, Math.max(4096, Math.round(input.numCtx)))
   }
@@ -66,6 +76,40 @@ export function sanitizeSettings(input: Partial<Settings>, base: Settings): Sett
   }
   if (input.fallbackVisionModel === null || typeof input.fallbackVisionModel === 'string') {
     out.fallbackVisionModel = input.fallbackVisionModel || null
+  }
+  if (input.enabledModelIds === null) out.enabledModelIds = null
+  if (Array.isArray(input.enabledModelIds)) {
+    out.enabledModelIds = input.enabledModelIds.filter((id) => typeof id === 'string' && id.trim()).slice(0, 200)
+  }
+  if (input.coderModel === null || typeof input.coderModel === 'string') out.coderModel = input.coderModel || null
+  if (input.checkerModel === null || typeof input.checkerModel === 'string') out.checkerModel = input.checkerModel || null
+  if (input.theme === 'light' || input.theme === 'dark') out.theme = input.theme
+  return out
+}
+
+function cleanKeys(value: unknown): Partial<Record<ApiProviderId, string>> {
+  if (!value || typeof value !== 'object') return {}
+  const out: Partial<Record<ApiProviderId, string>> = {}
+  for (const [key, secret] of Object.entries(value)) {
+    if (isApiProvider(key) && typeof secret === 'string' && secret.trim()) out[key] = secret.trim()
+  }
+  return out
+}
+
+function cleanCatalog(value: unknown): Partial<Record<ApiProviderId, ModelInfo[]>> {
+  if (!value || typeof value !== 'object') return {}
+  const out: Partial<Record<ApiProviderId, ModelInfo[]>> = {}
+  for (const [key, models] of Object.entries(value)) {
+    if (!isApiProvider(key) || !Array.isArray(models)) continue
+    out[key] = models.filter((model) => model && typeof model === 'object' && typeof model.name === 'string')
+  }
+  return out
+}
+
+export function providerKeySet(keys: Partial<Record<ProviderId, string>>): Partial<Record<ProviderId, boolean>> {
+  const out: Partial<Record<ProviderId, boolean>> = {}
+  for (const [key, secret] of Object.entries(keys)) {
+    if (secret) out[key as ProviderId] = true
   }
   return out
 }
@@ -109,7 +153,9 @@ export class Store {
         lastWorkspace: typeof raw.lastWorkspace === 'string' ? raw.lastWorkspace : null,
         lastMode: MODES.includes(raw.lastMode as Mode) ? (raw.lastMode as Mode) : base.lastMode,
         lastModel: typeof raw.lastModel === 'string' ? raw.lastModel : null,
-        projects: raw.projects && typeof raw.projects === 'object' ? raw.projects : {}
+        projects: raw.projects && typeof raw.projects === 'object' ? raw.projects : {},
+        apiKeys: cleanKeys(raw.apiKeys),
+        modelCatalog: cleanCatalog(raw.modelCatalog)
       }
     } catch (error) {
       // A corrupt state file must not stop the app from starting; keep it for inspection.

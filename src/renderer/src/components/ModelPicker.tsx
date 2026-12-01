@@ -1,7 +1,7 @@
-import type { ModelInfo } from '@shared/types'
-import { isAgentModel, useApp } from '../store'
+import { LOCAL_RUNTIMES, type ModelInfo, type ProviderId } from '@shared/types'
+import { isAgentModel, isSwitchedOn, useApp } from '../store'
 import { Dropdown } from './Dropdown'
-import { CheckIcon, ChevronDown, RefreshIcon, Spinner, WarningIcon } from './icons'
+import { CheckIcon, ChevronDown, PlusIcon, RefreshIcon, Spinner, WarningIcon } from './icons'
 
 const BADGES: { capability: string; label: string; title: string }[] = [
   { capability: 'tools', label: 'tools', title: 'Can call tools, so it can work as the agent' },
@@ -33,13 +33,19 @@ export function ModelPicker({ disabled }: { disabled?: boolean }) {
   const loading = useApp((state) => state.modelsLoading)
   const error = useApp((state) => state.modelsError)
   const host = useApp((state) => state.ollamaHost)
+  const runtime = useApp((state) => state.settings.localRuntime)
+  const runtimeLabel = LOCAL_RUNTIMES.find((item) => item.id === runtime)?.label ?? 'Local AI'
   const setModel = useApp((state) => state.setModel)
   const refresh = useApp((state) => state.refreshModels)
+  const enabled = useApp((state) => state.settings.enabledModelIds)
+  const openModels = useApp((state) => state.setSettingsOpen)
+  const shown = models.filter((option) => isSwitchedOn(option, enabled))
+  const groups = groupModels(shown)
 
   const label = error ? (
     <>
       <WarningIcon size={13} />
-      Ollama not reachable
+      {runtimeLabel} not reachable
     </>
   ) : (
     <>
@@ -58,56 +64,60 @@ export function ModelPicker({ disabled }: { disabled?: boolean }) {
     >
       {(close) => (
         <div className="menu-list" style={{ width: 380 }}>
-          {error && (
-            <div className="menu-note error">
-              {error}
-              <div className="menu-note-sub">Start the Ollama app, or run "ollama serve" in a terminal, then refresh.</div>
-            </div>
+          {error && <div className="menu-note error">{error}</div>}
+          {!error && shown.length === 0 && !loading && <div className="menu-note">No models are switched on.</div>}
+          {!error && shown.length > 0 && !shown.some(isAgentModel) && (
+            <div className="menu-note error">None of the switched-on models can call tools.</div>
           )}
-          {!error && models.length === 0 && !loading && (
-            <div className="menu-note">
-              No models are installed in Ollama at {host}.
-              <div className="menu-note-sub">Install one that supports tools, for example: ollama pull qwen3.5</div>
+          {groups.map((group) => (
+            <div key={group.provider}>
+              <div className="menu-group">{group.label}</div>
+              {group.models.map((option) => {
+                const usable = isAgentModel(option)
+                return (
+                  <button
+                    key={option.name}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={option.name === model}
+                    className="menu-item"
+                    disabled={!usable}
+                    title={usable ? undefined : 'This model cannot call tools.'}
+                    onClick={() => {
+                      setModel(option.name)
+                      close()
+                    }}
+                  >
+                    <span className="menu-item-text">
+                      <span className="menu-item-title">{displayName(option)}</span>
+                      {[option.parameterSize, option.quantization, formatSize(option.sizeBytes)].filter(Boolean).length > 0 && (
+                        <span className="menu-item-sub">
+                          {[option.parameterSize, option.quantization, formatSize(option.sizeBytes)].filter(Boolean).join(' · ')}
+                        </span>
+                      )}
+                    </span>
+                    <CapabilityBadges model={option} />
+                    {option.name === model && <CheckIcon size={14} />}
+                  </button>
+                )
+              })}
             </div>
-          )}
-          {!error && models.length > 0 && !models.some(isAgentModel) && (
-            <div className="menu-note error">
-              None of the installed models can call tools, so none can work as the agent.
-              <div className="menu-note-sub">Install one that can, for example: ollama pull qwen3.5</div>
-            </div>
-          )}
-          {models.map((option) => {
-            const usable = isAgentModel(option)
-            return (
-              <button
-                key={option.name}
-                type="button"
-                role="menuitemradio"
-                aria-checked={option.name === model}
-                className="menu-item"
-                disabled={!usable}
-                title={usable ? undefined : 'This model cannot call tools, so it cannot work as the agent.'}
-                onClick={() => {
-                  setModel(option.name)
-                  close()
-                }}
-              >
-                <span className="menu-item-text">
-                  <span className="menu-item-title">{option.name}</span>
-                  <span className="menu-item-sub">
-                    {[option.parameterSize, option.quantization, formatSize(option.sizeBytes)].filter(Boolean).join(' · ')}
-                    {!usable && ' · no tool support'}
-                  </span>
-                </span>
-                <CapabilityBadges model={option} />
-                {option.name === model && <CheckIcon size={14} />}
-              </button>
-            )
-          })}
+          ))}
           <div className="menu-footer">
             <button type="button" className="link-button" onClick={() => void refresh()} disabled={loading}>
               {loading ? <Spinner size={12} /> : <RefreshIcon size={13} />}
               Refresh models
+            </button>
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => {
+                openModels(true, 'models')
+                close()
+              }}
+            >
+              <PlusIcon size={13} />
+              Add a model
             </button>
             <span className="menu-footer-host">{host}</span>
           </div>
@@ -115,4 +125,28 @@ export function ModelPicker({ disabled }: { disabled?: boolean }) {
       )}
     </Dropdown>
   )
+}
+
+const PROVIDER_ORDER: ProviderId[] = ['ollama', 'openai', 'anthropic', 'deepseek', 'mistral', 'google', 'grok']
+const PROVIDER_LABELS: Record<ProviderId, string> = {
+  ollama: 'Local AI',
+  openai: 'OpenAI',
+  anthropic: 'Anthropic',
+  deepseek: 'DeepSeek',
+  mistral: 'Mistral',
+  google: 'Google',
+  grok: 'Grok'
+}
+
+function displayName(model: ModelInfo): string {
+  const slash = model.name.indexOf('/')
+  return slash > 0 ? model.name.slice(slash + 1) : model.name
+}
+
+function groupModels(models: ModelInfo[]): { provider: ProviderId; label: string; models: ModelInfo[] }[] {
+  return PROVIDER_ORDER.map((provider) => ({
+    provider,
+    label: PROVIDER_LABELS[provider],
+    models: models.filter((model) => (model.provider ?? 'ollama') === provider)
+  })).filter((group) => group.models.length > 0)
 }

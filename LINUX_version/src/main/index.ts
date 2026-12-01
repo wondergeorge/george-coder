@@ -6,14 +6,19 @@ import { BrowserWindow, Menu, app, dialog, ipcMain, net, protocol, shell, type I
 import { IPC_EVENT_CHANNEL, type Api } from '@shared/api'
 import { MODES } from '@shared/types'
 import type { AgentEvent, ApprovalDecision, Bootstrap, Mode, SendRequest, Settings, WorkspaceState } from '@shared/types'
+import { derivePrefix } from './agent/allowlist'
 import { Agent } from './agent/loop'
 import { ProcessManager, createShellEnvResolver } from './agent/processes'
 import { ChatManager } from './chats'
 import { Checkpoints } from './checkpoints'
 import { OllamaClient } from './ollama'
-import { Store, sanitizeSettings } from './store'
+import { isApiProvider } from './providers/models'
+import { ModelRouter } from './providers/router'
+import { Store, providerKeySet, sanitizeSettings } from './store'
 import { cleanTerminalScripts, openInTerminal } from './terminal'
 import { WorkspaceWatcher, canonicalRoot, listDirectory, readFileView, resolveInWorkspace } from './workspace'
+
+app.setName('George Coder')
 
 // Tests point the app at a throwaway data folder so they never touch real chats and settings.
 if (process.env.LOCAL_CURSOR_USER_DATA) {
@@ -37,6 +42,7 @@ let watcher: WorkspaceWatcher | null = null
 
 let store: Store
 let ollama: OllamaClient
+let models: ModelRouter
 let chats: ChatManager
 let checkpoints: Checkpoints
 let processes: ProcessManager
@@ -83,7 +89,7 @@ async function openWorkspace(dir: string): Promise<WorkspaceState> {
       state.recentWorkspaces = [root, ...state.recentWorkspaces.filter((entry) => entry !== root)].slice(0, 10)
     })
   }
-  mainWindow?.setTitle(`${path.basename(root)} - Local Cursor`)
+  mainWindow?.setTitle(`${path.basename(root)} — George Coder`)
   return workspaceStateFor(root, await chats.list(root))
 }
 
@@ -96,7 +102,7 @@ async function closeWorkspace(): Promise<void> {
   store.update((state) => {
     state.lastWorkspace = null
   })
-  mainWindow?.setTitle('Local Cursor')
+  mainWindow?.setTitle('George Coder')
 }
 
 /** The workspace to reopen on start: the test override, else the last one used, if it still exists. */
@@ -127,7 +133,8 @@ function registerIpc(): void {
         recentWorkspaces: store.state.recentWorkspaces,
         lastMode: store.state.lastMode,
         lastModel: store.state.lastModel,
-        imageBaseUrl: `${APP_SCHEME}://${IMAGE_HOST}`
+        imageBaseUrl: `${APP_SCHEME}://${IMAGE_HOST}`,
+        providerKeys: providerKeySet(store.state.apiKeys)
       }
     },
 
@@ -147,7 +154,19 @@ function registerIpc(): void {
     listDir: (relPath: string) => listDirectory(requireWorkspace(), String(relPath ?? '')),
     readFile: (relPath: string) => readFileView(requireWorkspace(), String(relPath)),
 
-    listModels: () => ollama.listModels(),
+    listModels: () => models.listModels(),
+
+    async setApiKey(provider, key) {
+      if (!isApiProvider(provider)) return false
+      const secret = typeof key === 'string' ? key.trim() : ''
+      store.update((state) => {
+        if (secret) state.apiKeys[provider] = secret
+        else delete state.apiKeys[provider]
+      })
+      return Boolean(secret)
+    },
+
+    fetchProviderModels: (provider) => models.fetchProviderModels(provider),
 
     async updateSettings(patch: Partial<Settings>) {
       const next = sanitizeSettings(patch ?? {}, store.state.settings)
@@ -155,6 +174,7 @@ function registerIpc(): void {
         state.settings = next
       })
       ollama.setHost(next.ollamaHost)
+      mainWindow?.setBackgroundColor(next.theme === 'dark' ? '#14161c' : '#e7edf5')
       return next
     },
 
@@ -174,6 +194,23 @@ function registerIpc(): void {
       store.update((state) => {
         const project = state.projects[root]
         if (project) project.allowlist = project.allowlist.filter((entry) => entry !== prefix)
+      })
+      return [...store.project(root).allowlist]
+    },
+
+    async setAllowlist(prefixes: string[]) {
+      const root = requireWorkspace()
+      const clean = [
+        ...new Set(
+          (Array.isArray(prefixes) ? prefixes : [])
+            .filter((prefix): prefix is string => typeof prefix === 'string')
+            .map((prefix) => derivePrefix(prefix))
+            .filter((prefix): prefix is string => prefix !== null)
+        )
+      ].slice(0, 80)
+      store.update((state) => {
+        const project = (state.projects[root] ??= { allowlist: [], lastChatId: null })
+        project.allowlist = clean
       })
       return [...store.project(root).allowlist]
     },
@@ -304,8 +341,8 @@ function createWindow(): void {
     minWidth: 940,
     minHeight: 600,
     show: false,
-    title: 'Local Cursor',
-    backgroundColor: '#17181c',
+    title: 'George Coder',
+    backgroundColor: store.state.settings.theme === 'dark' ? '#14161c' : '#e7edf5',
     icon: windowIcon(),
     // Linux keeps the desktop's window frame. hiddenInset is the Mac traffic-light title bar.
     ...(linux ? {} : { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 15 } }),
@@ -317,6 +354,10 @@ function createWindow(): void {
     }
   })
   const window = mainWindow
+  window.webContents.on('did-finish-load', () => {
+    const theme = store.state.settings.theme === 'dark' ? 'dark' : 'light'
+    void window.webContents.executeJavaScript(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`)
+  })
   window.once('ready-to-show', () => {
     if (process.env.LOCAL_CURSOR_HIDDEN !== '1') window.show()
   })
@@ -384,15 +425,22 @@ if (!app.requestSingleInstanceLock()) {
   })
 
   void app.whenReady().then(() => {
+    app.setAboutPanelOptions({
+      applicationName: 'George Coder',
+      applicationVersion: app.getVersion(),
+      copyright: 'Wonder George',
+      version: ''
+    })
     const userData = app.getPath('userData')
     tempDir = path.join(userData, 'tmp')
     store = new Store(userData)
     ollama = new OllamaClient(store.state.settings.ollamaHost)
+    models = new ModelRouter(store, ollama)
     chats = new ChatManager(store, emit)
     checkpoints = new Checkpoints((chatId) => store.checkpointsDir(chatId))
     const resolveEnv = createShellEnvResolver()
     processes = new ProcessManager(resolveEnv)
-    agent = new Agent({ store, ollama, chats, checkpoints, processes, tempDir })
+    agent = new Agent({ store, ollama: models, chats, checkpoints, processes, tempDir })
     // Warm up the shell environment so the first command does not wait for it.
     void resolveEnv()
     void cleanTerminalScripts(tempDir)

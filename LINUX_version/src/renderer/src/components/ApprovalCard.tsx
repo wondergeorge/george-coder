@@ -41,7 +41,7 @@ export function ApprovalCard({ approval }: { approval: ApprovalInfo }) {
         <button
           type="button"
           className="button ghost"
-          title="Run this command yourself in a terminal window instead. The agent will not see its output."
+          title="Run this command yourself in the Mac Terminal app instead. The agent will not see its output."
           onClick={() => respond(approval.id, 'terminal')}
         >
           <TerminalIcon size={14} />

@@ -13,7 +13,7 @@ import type {
 import type { ChatManager, ChatSession } from '../chats'
 import type { ModelMessage, ModelToolCall } from '../chatTypes'
 import type { Checkpoints } from '../checkpoints'
-import { AbortedError, hasCapability, type OllamaClient, type OllamaMessage, type RawToolCall } from '../ollama'
+import { AbortedError, hasCapability, type ModelClient, type OllamaMessage, type RawToolCall } from '../ollama'
 import { isSupportedImageMime, type Store } from '../store'
 import { PathError, describeTopLevel } from '../workspace'
 import { derivePrefix, isAllowlisted } from './allowlist'
@@ -30,7 +30,8 @@ import {
 } from './context'
 import { buildSystemPrompt, isKnownTool, isToolAllowed, toolNamesForMode } from './modes'
 import type { ProcessManager } from './processes'
-import { getTool, ollamaToolsForMode } from './tools'
+import { blockedWhileHandedOff, delegationNote, rolePlan, toolsForTurn, workerTools } from './roles'
+import { getTool } from './tools'
 import { ToolError, type ToolContext, type ToolResult } from './tools/types'
 import { chooseTurnModel } from './vision'
 
@@ -50,7 +51,7 @@ interface ActiveTurn {
 
 export interface AgentDeps {
   store: Store
-  ollama: OllamaClient
+  ollama: ModelClient
   chats: ChatManager
   checkpoints: Checkpoints
   processes: ProcessManager
@@ -169,7 +170,7 @@ export class Agent {
       models = listed.models
     }
     const info = models.find((model) => model.name === request.model)
-    if (!info) return { ok: false, error: `The model "${request.model}" is not installed in Ollama.` }
+    if (!info) return { ok: false, error: `The model "${request.model}" is not available.` }
     if (!hasCapability(info, 'tools')) {
       return { ok: false, error: `The model "${request.model}" cannot call tools, so it cannot work as an agent.` }
     }
@@ -295,14 +296,12 @@ export class Agent {
     const signal = turn.abort.signal
     const workspace = session.data.meta.workspace
     const settings = store.state.settings
-    const tools = ollamaToolsForMode(mode)
-    const system = buildSystemPrompt({
+    const baseSystem = buildSystemPrompt({
       mode,
       workspace,
       topLevel: await describeTopLevel(workspace),
       date: new Date().toDateString()
     })
-    const fixedTokens = estimateTextTokens(system) + estimateTextTokens(JSON.stringify(tools))
 
     let model = startModel
     let emptyReplies = 0
@@ -321,6 +320,10 @@ export class Agent {
         return
       }
 
+      const roles = rolePlan(settings, model, mode)
+      const tools = toolsForTurn(mode, roles)
+      const system = baseSystem + delegationNote(roles)
+      const fixedTokens = estimateTextTokens(system) + estimateTextTokens(JSON.stringify(tools))
       const models = await this.models()
       const renderOptions: RenderOptions = {
         vision: hasCapability(models.find((candidate) => candidate.name === model), 'vision'),
@@ -442,7 +445,7 @@ export class Agent {
         lastCallKey = key
         const repeated = identicalCalls >= MAX_IDENTICAL_CALLS && call.name !== 'read_command_output'
 
-        const outcome = await this.executeTool(session, turn, turnId, mode, call, repeated)
+        const outcome = await this.executeTool(session, turn, turnId, mode, call, repeated, roles.code)
         session.data.messages.push({ role: 'tool', toolName: call.name, content: outcome.content, turnId })
         if (outcome.images) stepImages.push(...outcome.images)
       }
@@ -469,7 +472,8 @@ export class Agent {
     turnId: string,
     mode: Mode,
     call: ModelToolCall,
-    repeated: boolean
+    repeated: boolean,
+    handsOffCode = false
   ): Promise<ToolResult> {
     const { chats, checkpoints, processes, store } = this.deps
     const workspace = session.data.meta.workspace
@@ -518,23 +522,31 @@ export class Agent {
 
     let result: ToolResult
     try {
-      if (!isKnownTool(call.name)) {
-        throw new ToolError(`There is no tool named "${call.name}". The available tools are: ${toolNamesForMode(mode).join(', ')}.`)
+      if (call.name === 'write_code' || call.name === 'check_work') {
+        result = await this.runDelegated(session, turn, turnId, call)
+      } else {
+        if (!isKnownTool(call.name)) {
+          throw new ToolError(`There is no tool named "${call.name}". The available tools are: ${toolNamesForMode(mode).join(', ')}.`)
+        }
+        if (handsOffCode && blockedWhileHandedOff(call.name)) {
+          throw new ToolError('You do not edit files or run commands yourself. Call write_code with the task.')
+        }
+        if (!isToolAllowed(mode, call.name)) {
+          throw new ToolError(
+            `${call.name} is not available in ${MODE_LABELS[mode]} mode. Only these tools can be used now: ${toolNamesForMode(mode).join(', ')}.`
+          )
+        }
+        if (repeated) {
+          throw new ToolError(
+            `You have now made this exact ${call.name} call ${MAX_IDENTICAL_CALLS} times in a row. It was not run again. Use what you already know, try a different approach, or tell the user what is blocking you.`
+          )
+        }
+        const tool = getTool(call.name)
+        if (!tool) throw new ToolError(`The tool "${call.name}" is not implemented.`)
+        result = await stoppable(tool.run(call.arguments, context), signal)
       }
-      if (!isToolAllowed(mode, call.name)) {
-        throw new ToolError(
-          `${call.name} is not available in ${MODE_LABELS[mode]} mode. Only these tools can be used now: ${toolNamesForMode(mode).join(', ')}.`
-        )
-      }
-      if (repeated) {
-        throw new ToolError(
-          `You have now made this exact ${call.name} call ${MAX_IDENTICAL_CALLS} times in a row. It was not run again. Use what you already know, try a different approach, or tell the user what is blocking you.`
-        )
-      }
-      const tool = getTool(call.name)
-      if (!tool) throw new ToolError(`The tool "${call.name}" is not implemented.`)
-      result = await stoppable(tool.run(call.arguments, context), signal)
     } catch (error) {
+      if (error instanceof AbortedError) throw error
       if (error instanceof ToolError || error instanceof PathError) {
         result = { content: `Error: ${error.message}`, isError: true }
       } else {
@@ -554,6 +566,73 @@ export class Agent {
     if (result.images?.length) patch.images = result.images
     chats.patchTool(session, itemId, patch)
     return result
+  }
+
+  /**
+   * Run a short loop on the coding or checking model. Its tool calls show up as cards.
+   * Its own messages stay here and are not added to the conversation the user sees.
+   */
+  private async runDelegated(session: ChatSession, turn: ActiveTurn, turnId: string, call: ModelToolCall): Promise<ToolResult> {
+    const kind = call.name === 'write_code' ? 'code' : 'check'
+    const settings = this.deps.store.state.settings
+    const model = kind === 'code' ? settings.coderModel : settings.checkerModel
+    const notes = typeof call.arguments.task === 'string' ? call.arguments.task : typeof call.arguments.notes === 'string' ? call.arguments.notes : ''
+    if (!model) return { content: 'Error: No model is assigned to that job. Choose one in Settings.', isError: true }
+    if (!notes.trim()) return { content: `Error: ${call.name} needs a description of the work.`, isError: true }
+
+    const request = [...session.data.messages].reverse().find((message) => message.role === 'user' && !message.synthetic)
+    const touched = session.data.items
+      .filter((item): item is ToolItem => item.kind === 'tool' && item.turnId === turnId && item.status === 'done')
+      .map((item) => item.args.path)
+      .filter((filePath): filePath is string => typeof filePath === 'string')
+    const prompt =
+      kind === 'code'
+        ? notes.trim()
+        : `The user asked:\n${request?.content ?? ''}\n\nWhat changed:\n${notes.trim()}${touched.length > 0 ? `\n\nFiles touched this turn: ${touched.join(', ')}` : ''}`
+    const system =
+      kind === 'code'
+        ? 'You write and run code in the project folder. Do the task with the tools. When you are finished, reply with a short summary of the files you changed and the commands you ran.'
+        : 'You check whether the work matches what the user asked for. You can read files. Reply with what matches and what is still wrong. If nothing is wrong, say that it matches.'
+    const tools = workerTools(kind)
+    const workerMode: Mode = kind === 'code' ? 'develop' : 'plan'
+    const messages: OllamaMessage[] = [
+      { role: 'system', content: system },
+      { role: 'user', content: prompt }
+    ]
+    const limit = kind === 'code' ? 8 : 4
+    let summary = ''
+    try {
+      for (let step = 1; step <= limit; step++) {
+        if (turn.abort.signal.aborted) throw new AbortedError()
+        const result = await this.deps.ollama.chatStream({
+          model,
+          messages,
+          tools,
+          numCtx: settings.numCtx,
+          signal: turn.abort.signal
+        })
+        const calls = normalizeToolCalls(result.toolCalls)
+        summary = result.content.trim()
+        messages.push({
+          role: 'assistant',
+          content: result.content,
+          tool_calls: calls.length > 0 ? calls.map((inner) => ({ function: { name: inner.name, arguments: inner.arguments } })) : undefined
+        })
+        if (calls.length === 0) break
+        for (const inner of calls) {
+          if (turn.abort.signal.aborted) throw new AbortedError()
+          const outcome = await this.executeTool(session, turn, turnId, workerMode, inner, false, false)
+          messages.push({ role: 'tool', content: outcome.content, tool_name: inner.name })
+        }
+        if (step === limit && calls.length > 0) summary = summary || 'Stopped: this job reached its step limit.'
+      }
+    } catch (error) {
+      if (error instanceof AbortedError) throw error
+      const message = error instanceof Error ? error.message : String(error)
+      return { content: `Error: ${message}`, isError: true }
+    }
+    const text = summary || (kind === 'code' ? 'The coding model finished without a summary.' : 'The checking model finished without a report.')
+    return { content: text, display: text }
   }
 
   /**

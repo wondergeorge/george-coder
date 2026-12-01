@@ -52,6 +52,14 @@ export interface ChatOnceRequest {
   disableThinking?: boolean
 }
 
+/** What the agent needs from whoever serves the model. Ollama and the API router both provide it. */
+export interface ModelClient {
+  readonly knownModels: ModelInfo[]
+  listModels(): Promise<ModelListResult>
+  chatStream(request: ChatStreamRequest): Promise<ChatStreamResult>
+  chatOnce(request: ChatOnceRequest): Promise<string>
+}
+
 export function hasCapability(model: ModelInfo | undefined, capability: string): boolean {
   return !!model && model.capabilities.includes(capability)
 }

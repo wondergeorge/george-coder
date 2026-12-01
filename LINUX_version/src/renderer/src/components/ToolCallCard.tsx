@@ -57,6 +57,10 @@ function describe(item: ToolItem): Description {
       return { icon: <TerminalIcon size={14} />, verbs: ['Stopping', 'Stopped'], target: `command ${text(args.id)}`, kind: 'text' }
     case 'screenshot_page':
       return { icon: <EyeIcon size={14} />, verbs: ['Looking at', 'Looked at'], target: text(args.url), kind: 'text' }
+    case 'write_code':
+      return { icon: <PencilIcon size={14} />, verbs: ['Writing the code', 'Wrote the code'], target: text(args.task), kind: 'text' }
+    case 'check_work':
+      return { icon: <CheckIcon size={14} />, verbs: ['Checking the work', 'Checked the work'], target: text(args.notes), kind: 'text' }
     default:
       return { icon: <WarningIcon size={14} />, verbs: ['Calling', 'Called'], target: item.name, kind: 'text' }
   }
@@ -150,7 +154,7 @@ export function ToolCallCard({
             <button
               type="button"
               className="link-button"
-              title="Run this command yourself in a terminal window"
+              title="Run this command yourself in the Mac Terminal app"
               onClick={() => void window.api.openInTerminal(item.approval!.command, item.approval!.cwd)}
             >
               <TerminalIcon size={13} />

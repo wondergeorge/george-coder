@@ -39,8 +39,8 @@ const icon = path.join(root, 'build/icon.png')
 if (existsSync(icon)) copyFileSync(icon, path.join(iconDir, 'local-cursor.png'))
 
 const desktop = `[Desktop Entry]
-Name=Local Cursor
-Comment=A local coding agent that runs on Ollama
+Name=George Coder
+Comment=A local coding agent
 Exec=${target}
 Icon=local-cursor
 Terminal=false

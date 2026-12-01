@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { MODE_DESCRIPTIONS, MODE_LABELS, MODES } from '@shared/types'
+import { MODE_LABELS, MODES } from '@shared/types'
 import type { AssistantItem, ChangesItem, ChatItem, NoticeItem, UserItem } from '@shared/types'
 import { useApp } from '../store'
 import { Composer } from './Composer'
@@ -60,7 +60,6 @@ function AssistantMessage({ item, showBuild, onBuild }: { item: AssistantItem; s
           <button type="button" className="button primary" onClick={onBuild}>
             Build this plan
           </button>
-          <span className="plan-hint">Switches to Develop mode and implements the plan above.</span>
         </div>
       )}
     </div>
@@ -224,14 +223,12 @@ function EmptyChat() {
   return (
     <div className="chat-empty">
       <Logo height={40} />
-      <h1>What do you want to build?</h1>
-      <p>Describe it below. The agent reads and writes the files, asks before running commands, and checks its own work.</p>
+      <h1>What should we build?</h1>
       <div className="chat-empty-modes">
         {MODES.map((mode) => (
           <div key={mode} className={`chat-empty-mode mode-${mode}`}>
             <span className="mode-dot" />
             <strong>{MODE_LABELS[mode]}</strong>
-            <span>{MODE_DESCRIPTIONS[mode]}</span>
           </div>
         ))}
       </div>
