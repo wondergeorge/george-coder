@@ -60,6 +60,10 @@
   "dependencies": {
     "@vscode/ripgrep": "^1.18.0"
   },
+  "optionalDependencies": {
+    "@vscode/ripgrep-darwin-arm64": "1.18.0",
+    "@vscode/ripgrep-darwin-x64": "1.18.0"
+  },
   "devDependencies": {
     "@types/node": "^22.20.5",
     "@types/react": "^19.3.0",
