@@ -1,6 +1,9 @@
 import { LOCAL_RUNTIMES, type ModelInfo, type ModelListResult, type ProviderId } from '@shared/types'
 import {
   AbortedError,
+  heldFetch,
+  isTransientModelError,
+  waitUnlessAborted,
   type ChatOnceRequest,
   type ChatStreamRequest,
   type ChatStreamResult,
@@ -198,37 +201,78 @@ export class ModelRouter {
     }
   }
 
+  /**
+   * Run one chat request on a connection that does not idle out, and try again when the
+   * body never arrives. A reply that already started streaming is not sent a second time.
+   */
+  private async attemptModelCall(
+    signal: AbortSignal,
+    onDelta: ChatStreamRequest['onDelta'],
+    run: (doFetch: typeof fetch, onDelta: ChatStreamRequest['onDelta']) => Promise<ChatStreamResult>
+  ): Promise<ChatStreamResult> {
+    let emitted = false
+    const wrapped: ChatStreamRequest['onDelta'] = onDelta
+      ? (delta) => {
+          if (delta.text || delta.thinking) emitted = true
+          onDelta(delta)
+        }
+      : undefined
+    let lastError: Error | null = null
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      if (signal.aborted) throw new AbortedError()
+      const session = heldFetch(signal)
+      let retry = false
+      try {
+        return await run(session.fetch, wrapped)
+      } catch (error) {
+        if (signal.aborted || error instanceof AbortedError) throw new AbortedError()
+        const wrappedError = error instanceof Error ? error : new Error(String(error))
+        retry = !emitted && attempt < 3 && isTransientModelError(wrappedError)
+        if (!retry) throw wrappedError
+        lastError = wrappedError
+      } finally {
+        session.release()
+      }
+      if (retry) await waitUnlessAborted(400 * attempt, signal)
+    }
+    throw lastError ?? new Error('The provider returned an empty response.')
+  }
+
   private async postOpenAI(base: string, key: string, model: string, request: ChatStreamRequest, reasoningOff: boolean): Promise<ChatStreamResult> {
-    const response = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      signal: request.signal,
-      headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-      body: JSON.stringify(openAIBody(model, request.messages, request.tools, true, reasoningOff ? 'none' : undefined))
+    return this.attemptModelCall(request.signal, request.onDelta, async (doFetch, onDelta) => {
+      const response = await doFetch(`${base}/chat/completions`, {
+        method: 'POST',
+        signal: request.signal,
+        headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
+        body: JSON.stringify(openAIBody(model, request.messages, request.tools, true, reasoningOff ? 'none' : undefined))
+      })
+      if (!response.ok) throw new Error(await readError(response))
+      if (!response.body) throw new Error('The provider returned an empty response.')
+      const parsed = await readOpenAIStream(response.body, onDelta)
+      return { content: parsed.content, thinking: '', toolCalls: parsed.toolCalls, promptTokens: parsed.promptTokens, outputTokens: parsed.outputTokens, doneReason: 'stop' }
     })
-    if (!response.ok) throw new Error(await readError(response))
-    if (!response.body) throw new Error('The provider returned an empty response.')
-    const parsed = await readOpenAIStream(response.body, request.onDelta)
-    return { content: parsed.content, thinking: '', toolCalls: parsed.toolCalls, promptTokens: parsed.promptTokens, outputTokens: parsed.outputTokens, doneReason: 'stop' }
   }
 
   private async anthropicChat(base: string, key: string, model: string, request: ChatStreamRequest): Promise<ChatStreamResult> {
     const shaped = toAnthropic(request.messages)
-    const response = await fetch(`${base}/messages`, {
-      method: 'POST',
-      signal: request.signal,
-      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        max_tokens: 8192,
-        stream: true,
-        system: shaped.system || undefined,
-        messages: shaped.messages,
-        tools: anthropicTools(request.tools)
+    return this.attemptModelCall(request.signal, request.onDelta, async (doFetch, onDelta) => {
+      const response = await doFetch(`${base}/messages`, {
+        method: 'POST',
+        signal: request.signal,
+        headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          max_tokens: 8192,
+          stream: true,
+          system: shaped.system || undefined,
+          messages: shaped.messages,
+          tools: anthropicTools(request.tools)
+        })
       })
+      if (!response.ok) throw new Error(await readError(response))
+      if (!response.body) throw new Error('The provider returned an empty response.')
+      const parsed = await readAnthropicStream(response.body, onDelta)
+      return { content: parsed.content, thinking: '', toolCalls: parsed.toolCalls, promptTokens: 0, outputTokens: parsed.outputTokens, doneReason: 'stop' }
     })
-    if (!response.ok) throw new Error(await readError(response))
-    if (!response.body) throw new Error('The provider returned an empty response.')
-    const parsed = await readAnthropicStream(response.body, request.onDelta)
-    return { content: parsed.content, thinking: '', toolCalls: parsed.toolCalls, promptTokens: 0, outputTokens: parsed.outputTokens, doneReason: 'stop' }
   }
 }

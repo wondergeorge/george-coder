@@ -13,7 +13,7 @@ import type {
 import type { ChatManager, ChatSession } from '../chats'
 import type { ModelMessage, ModelToolCall } from '../chatTypes'
 import type { Checkpoints } from '../checkpoints'
-import { AbortedError, hasCapability, type ModelClient, type OllamaMessage, type RawToolCall } from '../ollama'
+import { AbortedError, hasCapability, isTransientModelError, type ModelClient, type OllamaMessage, type RawToolCall } from '../ollama'
 import { isSupportedImageMime, type Store } from '../store'
 import { PathError, describeTopLevel } from '../workspace'
 import { derivePrefix, isAllowlisted } from './allowlist'
@@ -37,7 +37,10 @@ import { chooseTurnModel } from './vision'
 
 const MAX_IMAGES_PER_MESSAGE = 8
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
-const MAX_EMPTY_REPLIES = 2
+/** Consecutive finished replies with no text and no tool call before the turn stops. */
+export const MAX_EMPTY_REPLIES = 5
+/** Consecutive dropped connections before the turn stops. A successful reply resets this. */
+const MAX_STREAM_FAILURES = 3
 /** Refuse the third identical call in a row; small models can get stuck repeating themselves. */
 const MAX_IDENTICAL_CALLS = 3
 /** Share of the context window the prompt may fill before older content is compacted. */
@@ -105,7 +108,18 @@ export async function stoppable<T>(work: Promise<T>, signal: AbortSignal, graceM
   }
 }
 
-export function titleFromMessage(text: string, hasImages: boolean): string {
+export /** What to tell the model after a finished reply that did no work. */
+function emptyReplyNote(doneReason: string, thinking: string): string {
+  if (doneReason === 'length') {
+    return 'Your previous reply was cut off before it finished. Continue from there with the next tool call or the rest of the answer.'
+  }
+  if (thinking) {
+    return 'You wrote reasoning but no answer and no tool call. Continue the task: call the next tool, or answer the user.'
+  }
+  return 'Your previous reply had no text and no tool call. Continue the task: call the next tool, or answer the user.'
+}
+
+function titleFromMessage(text: string, hasImages: boolean): string {
   const firstLine = text.trim().split('\n')[0]?.trim() ?? ''
   if (!firstLine) return hasImages ? 'Screenshot' : 'New chat'
   return firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : firstLine
@@ -305,6 +319,7 @@ export class Agent {
 
     let model = startModel
     let emptyReplies = 0
+    let streamFailures = 0
     let lastCallKey = ''
     let identicalCalls = 0
 
@@ -370,6 +385,7 @@ export class Agent {
       }
 
       let partialText = ''
+      let partialThinking = ''
       let result
       try {
         result = await ollama.chatStream({
@@ -380,15 +396,43 @@ export class Agent {
           signal,
           onDelta: (delta) => {
             partialText += delta.text
+            partialThinking += delta.thinking
             chats.appendAssistant(session, ensureAssistant(), delta)
           }
         })
       } catch (error) {
         if (assistantId) chats.patchItem(session, assistantId, { streaming: false })
-        // Keep what the model had said so far, so the next turn knows about it.
-        if (partialText.trim()) session.data.messages.push({ role: 'assistant', content: partialText, turnId })
+        const aborted = error instanceof AbortedError || signal.aborted
+        // A dropped connection is not the end of the task. Keep any partial reply and ask the model to continue.
+        if (!aborted && isTransientModelError(error) && streamFailures < MAX_STREAM_FAILURES) {
+          streamFailures++
+          if (partialText.trim() || partialThinking.trim()) {
+            session.data.messages.push({
+              role: 'assistant',
+              content: partialText,
+              thinking: partialThinking || undefined,
+              turnId
+            })
+            session.data.messages.push({
+              role: 'user',
+              synthetic: 'note',
+              turnId,
+              content: 'The connection dropped while you were answering. Continue from where you left off.'
+            })
+          }
+          continue
+        }
+        if (partialText.trim() || partialThinking.trim()) {
+          session.data.messages.push({
+            role: 'assistant',
+            content: partialText,
+            thinking: partialThinking || undefined,
+            turnId
+          })
+        }
         throw error
       }
+      streamFailures = 0
 
       if (result.promptTokens > 0) {
         session.calibration = Math.min(2.5, Math.max(0.5, result.promptTokens / Math.max(1, estimated)))
@@ -410,10 +454,23 @@ export class Agent {
             session,
             turnId,
             'warn',
-            'The model returned an empty reply several times in a row. Try rephrasing the request or choose another model.'
+            'The model returned an empty reply several times in a row. Send the message again, or choose another model.'
           )
           return
         }
+        // A blank completion repeated on the same prompt tends to stay blank. Record it and ask the model to continue.
+        session.data.messages.push({
+          role: 'assistant',
+          content: thinking || '(no reply)',
+          thinking: result.thinking || undefined,
+          turnId
+        })
+        session.data.messages.push({
+          role: 'user',
+          synthetic: 'note',
+          turnId,
+          content: emptyReplyNote(result.doneReason, thinking)
+        })
         continue
       }
 
@@ -425,10 +482,28 @@ export class Agent {
         turnId
       })
 
-      if (calls.length === 0) {
-        if (result.doneReason === 'length') {
-          this.notice(session, turnId, 'warn', 'The reply was cut off because the model ran out of context. Raise the context size in Settings or start a new chat.')
+      if (calls.length === 0 && result.doneReason === 'length') {
+        emptyReplies++
+        if (emptyReplies > MAX_EMPTY_REPLIES) {
+          this.notice(
+            session,
+            turnId,
+            'warn',
+            'The reply was cut off several times in a row. Raise the context size in Settings, or send "continue".'
+          )
+          return
         }
+        session.data.messages.push({
+          role: 'user',
+          synthetic: 'note',
+          turnId,
+          content: emptyReplyNote('length', thinking)
+        })
+        continue
+      }
+      emptyReplies = 0
+
+      if (calls.length === 0) {
         if (mode === 'plan' && assistantId) chats.patchItem(session, assistantId, { isPlan: true })
         return
       }
@@ -601,18 +676,45 @@ export class Agent {
     ]
     const limit = kind === 'code' ? 8 : 4
     let summary = ''
+    let blanks = 0
     try {
       for (let step = 1; step <= limit; step++) {
         if (turn.abort.signal.aborted) throw new AbortedError()
-        const result = await this.deps.ollama.chatStream({
-          model,
-          messages,
-          tools,
-          numCtx: settings.numCtx,
-          signal: turn.abort.signal
-        })
+        let result
+        try {
+          result = await this.deps.ollama.chatStream({
+            model,
+            messages,
+            tools,
+            numCtx: settings.numCtx,
+            signal: turn.abort.signal
+          })
+        } catch (error) {
+          if (error instanceof AbortedError || turn.abort.signal.aborted) throw error
+          if (!isTransientModelError(error) || blanks >= MAX_EMPTY_REPLIES) throw error
+          blanks++
+          step--
+          continue
+        }
         const calls = normalizeToolCalls(result.toolCalls)
-        summary = result.content.trim()
+        summary = result.content.trim() || result.thinking.trim()
+        if (calls.length === 0 && !summary) {
+          blanks++
+          if (blanks > MAX_EMPTY_REPLIES) break
+          messages.push({ role: 'assistant', content: '(no reply)' })
+          messages.push({ role: 'user', content: 'Your previous reply was empty. Continue the task, then summarise what you did.' })
+          step--
+          continue
+        }
+        if (calls.length === 0 && result.doneReason === 'length') {
+          blanks++
+          if (blanks > MAX_EMPTY_REPLIES) break
+          messages.push({ role: 'assistant', content: result.content || summary })
+          messages.push({ role: 'user', content: 'Your previous reply was cut off. Continue from where it stopped.' })
+          step--
+          continue
+        }
+        blanks = 0
         messages.push({
           role: 'assistant',
           content: result.content,

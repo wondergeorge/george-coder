@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { isTransientModelError } from '../src/main/ollama'
 import { needsReasoningOff, openAIBody, readOpenAIStream } from '../src/main/providers/openai'
 import { capabilitiesFor, describeApiModel, parseModelRef } from '../src/main/providers/models'
 import { rolePlan } from '../src/main/agent/roles'
@@ -32,6 +33,17 @@ describe('roles', () => {
 
   it('hands coding off only when that job uses a different model', () => {
     expect(rolePlan(settings, 'coder', 'develop')).toEqual({ code: true, check: false })
+  })
+})
+
+describe('dropped model connections', () => {
+  it('retries a cut-off stream and an empty body, and keeps a real model failure', () => {
+    expect(isTransientModelError(new Error('Did not receive done or success response in stream.'))).toBe(true)
+    expect(isTransientModelError(new Error('The provider returned an empty response.'))).toBe(true)
+    expect(isTransientModelError(new Error('The connection to Ollama was lost before the model finished.'))).toBe(true)
+    expect(isTransientModelError(new Error('Response object has been garbage collected'))).toBe(true)
+    expect(isTransientModelError(new Error('model runner crashed'))).toBe(false)
+    expect(isTransientModelError(new Error('invalid api key'))).toBe(false)
   })
 })
 

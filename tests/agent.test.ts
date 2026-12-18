@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { Agent, stoppable } from '../src/main/agent/loop'
+import { Agent, MAX_EMPTY_REPLIES, stoppable } from '../src/main/agent/loop'
 import { ProcessManager } from '../src/main/agent/processes'
 import { ChatManager, type ChatSession } from '../src/main/chats'
 import { Checkpoints } from '../src/main/checkpoints'
@@ -220,6 +220,79 @@ describe('a turn in Develop mode', () => {
     const last = h.items().at(-1)
     expect(last?.kind === 'notice' && last.level === 'error' && last.text).toBe('model runner crashed')
     expect(h.session.running).toBe(false)
+  })
+
+  it('asks the model to continue after an empty reply instead of stopping', async () => {
+    h.ollama.script = [{}, {}, say('Still working.')]
+    await h.send('Keep going')
+    await h.finished()
+    const answer = h.items().find((item) => item.kind === 'assistant')
+    expect(answer?.kind === 'assistant' && answer.text).toBe('Still working.')
+    expect(h.items().some((item) => item.kind === 'notice' && item.text.includes('empty'))).toBe(false)
+    expect(h.ollama.requests[1].messages.some((message) => message.content.includes('no text and no tool call'))).toBe(true)
+  })
+
+  it('does not stop when empty replies are separated by real work', async () => {
+    h.ollama.script = [{}, call('list_dir', { path: '.' }), {}, call('list_dir', { path: 'src' }), {}, say('Done looking.')]
+    await h.send('Look around')
+    await h.finished()
+    const answer = [...h.items()].reverse().find((item) => item.kind === 'assistant')
+    expect(answer?.kind === 'assistant' && answer.text).toBe('Done looking.')
+    expect(h.items().some((item) => item.kind === 'notice' && item.text.includes('empty'))).toBe(false)
+  })
+
+  it('stops only after several empty replies in a row', async () => {
+    h.ollama.script = Array.from({ length: MAX_EMPTY_REPLIES + 1 }, () => ({}))
+    await h.send('Nothing')
+    await h.finished()
+    expect(h.ollama.requests).toHaveLength(MAX_EMPTY_REPLIES + 1)
+    expect(h.items().some((item) => item.kind === 'notice' && item.text.includes('empty reply'))).toBe(true)
+  })
+
+  it('continues when a reply is cut off', async () => {
+    h.ollama.script = [{ content: 'Partial answer', doneReason: 'length' }, say('Finished.')]
+    await h.send('Go on')
+    await h.finished()
+    expect(h.ollama.requests[1].messages.some((message) => message.content.includes('cut off'))).toBe(true)
+    const answer = [...h.items()].reverse().find((item) => item.kind === 'assistant')
+    expect(answer?.kind === 'assistant' && answer.text).toBe('Finished.')
+  })
+
+  it('continues when the model only returns reasoning', async () => {
+    h.ollama.script = [{ thinking: 'I should look at the folder.', content: '' }, say('The folder is ready.')]
+    await h.send('Look')
+    await h.finished()
+    expect(h.ollama.requests[1].messages.some((message) => message.content.includes('reasoning'))).toBe(true)
+    const answer = [...h.items()].reverse().find((item) => item.kind === 'assistant')
+    expect(answer?.kind === 'assistant' && answer.text).toBe('The folder is ready.')
+  })
+
+  it('continues after the model connection drops', async () => {
+    h.ollama.script = [
+      async () => {
+        throw new Error('The connection to Ollama was lost before the model finished. Check that Ollama is still running, then send your message again.')
+      },
+      say('Recovered.')
+    ]
+    await h.send('Hello')
+    await h.finished()
+    const answer = h.items().find((item) => item.kind === 'assistant')
+    expect(answer?.kind === 'assistant' && answer.text).toBe('Recovered.')
+    expect(h.items().some((item) => item.kind === 'notice' && item.level === 'error')).toBe(false)
+  })
+
+  it('keeps a partial reply when the connection drops and asks the model to continue', async () => {
+    h.ollama.script = [
+      async (request) => {
+        request.onDelta?.({ text: 'Halfway', thinking: '' })
+        throw new Error('The connection to Ollama was lost before the model finished.')
+      },
+      say('Done now.')
+    ]
+    await h.send('Write')
+    await h.finished()
+    expect(h.ollama.requests[1].messages.some((message) => message.content.includes('Halfway'))).toBe(true)
+    expect(h.ollama.requests[1].messages.some((message) => message.content.includes('connection dropped'))).toBe(true)
   })
 })
 
