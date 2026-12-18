@@ -64,7 +64,11 @@
       "@vscode/ripgrep",
       "electron",
       "esbuild"
-    ]
+    ],
+    "supportedArchitectures": {
+      "os": ["linux"],
+      "cpu": ["x64", "arm64"]
+    }
   },
   "dependencies": {
     "@vscode/ripgrep": "^1.18.0"
