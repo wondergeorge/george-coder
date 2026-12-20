@@ -44,7 +44,7 @@ Downloads for macOS and Linux are below. This page distributes the application.
 
 **macOS, Apple Silicon**
 
-[George Coder 0.1.1](https://github.com/wondergeorge/george-coder/releases/download/v0.1.1/George-Coder-0.1.1-mac-arm64.dmg)
+[George Coder 0.1.2](https://github.com/wondergeorge/george-coder/releases/download/v0.1.2/George-Coder-0.1.2-mac-arm64.dmg)
 
 Open the disk image and drag George Coder to Applications. macOS will refuse the first launch because the app is not notarized. Right-click it, choose Open, then Open again. If it still says the app is damaged:
 
@@ -54,11 +54,11 @@ xattr -dr com.apple.quarantine "/Applications/George Coder.app"
 
 **Linux, 64-bit**
 
-[George Coder 0.1.1 AppImage](https://github.com/wondergeorge/george-coder/releases/download/v0.1.1/George-Coder-0.1.1-linux-x64.AppImage)
+[George Coder 0.1.2 AppImage](https://github.com/wondergeorge/george-coder/releases/download/v0.1.2/George-Coder-0.1.2-linux-x64.AppImage)
 
 ```bash
-chmod +x George-Coder-0.1.1-linux-x64.AppImage
-./George-Coder-0.1.1-linux-x64.AppImage
+chmod +x George-Coder-0.1.2-linux-x64.AppImage
+./George-Coder-0.1.2-linux-x64.AppImage
 ```
 
 A local model needs [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai), or MLX running on the same machine. An API model needs only the key from that provider.
