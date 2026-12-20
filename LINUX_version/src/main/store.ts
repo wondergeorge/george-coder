@@ -69,7 +69,7 @@ export function sanitizeSettings(input: Partial<Settings>, base: Settings): Sett
     out.localRuntime = input.localRuntime
   }
   if (typeof input.numCtx === 'number' && Number.isFinite(input.numCtx)) {
-    out.numCtx = Math.min(262144, Math.max(4096, Math.round(input.numCtx)))
+    out.numCtx = Math.min(1048576, Math.max(4096, Math.round(input.numCtx)))
   }
   if (typeof input.maxSteps === 'number' && Number.isFinite(input.maxSteps)) {
     out.maxSteps = Math.min(200, Math.max(1, Math.round(input.maxSteps)))

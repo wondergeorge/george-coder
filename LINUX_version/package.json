@@ -1,7 +1,7 @@
 {
   "name": "local-cursor",
   "productName": "George Coder",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "A local agentic development app: chat with an Ollama-powered coding agent that builds, runs and checks its own work.",
   "homepage": "https://github.com/wondergeorge/local_cursor",
   "private": true,

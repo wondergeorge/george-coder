@@ -171,7 +171,7 @@ describe('store', () => {
   it('clamps settings to sane values and ignores junk', () => {
     const base = DEFAULT_SETTINGS
     expect(sanitizeSettings({ numCtx: 10 }, base).numCtx).toBe(4096)
-    expect(sanitizeSettings({ numCtx: 1e9 }, base).numCtx).toBe(262144)
+    expect(sanitizeSettings({ numCtx: 1e9 }, base).numCtx).toBe(1048576)
     expect(sanitizeSettings({ maxSteps: 0 }, base).maxSteps).toBe(1)
     expect(sanitizeSettings({ ollamaHost: 'not a url' }, base).ollamaHost).toBe(base.ollamaHost)
     expect(sanitizeSettings({ ollamaHost: 'http://192.168.1.5:11434/' }, base).ollamaHost).toBe('http://192.168.1.5:11434')

@@ -37,7 +37,13 @@ const COMMANDS = [
   'swift test'
 ]
 
-const CONTEXT_SIZES = [8192, 16384, 32768, 65536, 131072]
+const CONTEXT_SIZES = [4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576]
+
+function contextLabel(size: number): string {
+  if (size >= 1048576 && size % 1048576 === 0) return `${size / 1048576}M`
+  if (size >= 1024 && size % 1024 === 0) return `${size / 1024}k`
+  return size.toLocaleString()
+}
 
 type PageId = 'general' | 'models' | 'jobs' | 'commands'
 
@@ -162,7 +168,7 @@ export function Settings() {
                 <select value={settings.numCtx} onChange={(event) => void updateSettings({ numCtx: Number(event.target.value) })}>
                   {contextSizes.map((size) => (
                     <option key={size} value={size}>
-                      {size.toLocaleString()} tokens
+                      {contextLabel(size)}
                     </option>
                   ))}
                 </select>
