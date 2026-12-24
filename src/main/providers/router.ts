@@ -138,12 +138,17 @@ export class ModelRouter {
     try {
       const response = await fetch(`${base}/models`, { signal: AbortSignal.timeout(15000) })
       if (!response.ok) return { ok: false, host, models: [], error: await readError(response) }
-      const body = (await response.json()) as { data?: { id?: string; name?: string }[]; models?: { id?: string; name?: string }[] }
+      const body = (await response.json()) as {
+        data?: { id?: string; name?: string; model_type?: string }[]
+        models?: { id?: string; name?: string; model_type?: string }[]
+      }
       const models = (body.data ?? body.models ?? [])
         .map((entry): ModelInfo | null => {
           const id = entry.id || entry.name || ''
           const capabilities = capabilitiesFor(id)
           if (!id || !capabilities) return null
+          // omlx reports model_type "vlm" for vision models; trust it over the name guess.
+          if (entry.model_type === 'vlm' && !capabilities.includes('vision')) capabilities.push('vision')
           return { name: id, provider: 'ollama', sizeBytes: 0, parameterSize: '', quantization: '', capabilities, contextLength: null }
         })
         .filter((model): model is ModelInfo => model !== null)
