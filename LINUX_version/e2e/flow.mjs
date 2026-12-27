@@ -235,11 +235,14 @@ try {
 
   // ------------------------------------------------------------------
   console.log('Ollama quits in the middle of an answer')
-  ollama.script.push({ content: 'I will start by', drop: true })
+  // A dropped connection is retried inside the same turn, so one more reply finishes it.
+  ollama.script.push({ content: 'I will start by', drop: true }, { content: '…and here is the rest, after the retry.' })
   await send(page, 'Go on')
   await turnDone(page)
-  const lostNotice = await page.locator('.notice').last().textContent()
-  check(lostNotice.includes('connection to Ollama was lost'), `the chat says what happened in plain words ("${lostNotice}")`)
+  check(
+    (await page.locator('.message.assistant').last().textContent()).includes('the rest'),
+    'the turn carries on and finishes after a dropped connection'
+  )
   check(await page.locator('.composer-input').isEnabled(), 'the chat can be used again afterwards')
 
   // ------------------------------------------------------------------
@@ -254,7 +257,7 @@ try {
   await turnDone(page)
   const planRequest = ollama.requests.at(-1)
   const offered = planRequest.tools.map((tool) => tool.function.name).sort()
-  check(offered.join(',') === 'glob,list_dir,read_file,search', `Plan mode gives the model read-only tools (${offered.join(', ')})`)
+  check(offered.join(',') === 'fetch_url,glob,list_dir,read_file,search,search_codebase,web_search', `Plan mode gives the model read-only tools (${offered.join(', ')})`)
   check(systemPrompt(planRequest).includes('Mode: Plan'), 'Plan mode has its own instructions')
   check(await page.getByRole('button', { name: 'Build this plan' }).isVisible(), 'the plan offers "Build this plan"')
   check((await page.locator('.changes').count()) === 0, 'planning changed no files')

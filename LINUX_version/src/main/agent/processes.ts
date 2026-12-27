@@ -1,8 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 
 const ANSI_PATTERN =
   /[\u001B\u009B][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\d/#&.:=?%@~_]*)*)?\u0007)|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-ntqry=><~]))/g
@@ -122,12 +119,6 @@ function killTree(child: ChildProcess): void {
   }, 2000).unref()
 }
 
-/** The shell the agent runs commands in. bash is the usual one on Linux; sh is the fallback. */
-export function agentShell(): string {
-  if (existsSync('/bin/bash')) return '/bin/bash'
-  return process.env.SHELL || '/bin/sh'
-}
-
 /** Runs the agent's shell commands: foreground ones that are awaited and background ones that keep running. */
 export class ProcessManager {
   private background = new Map<string, ManagedProcess>()
@@ -137,7 +128,7 @@ export class ProcessManager {
 
   private async spawnShell(command: string, cwd: string): Promise<ChildProcess> {
     const env = await this.resolveEnv()
-    return spawn(agentShell(), ['-c', command], {
+    return spawn('/bin/zsh', ['-c', command], {
       cwd,
       env: {
         ...env,
@@ -377,21 +368,21 @@ export class ProcessManager {
 }
 
 /**
- * The environment of the user's login shell. Apps started from a menu get a
- * minimal PATH without nvm, cargo and friends, so commands like `pnpm`
+ * The environment of the user's login shell. Apps started from Finder get a
+ * minimal PATH without Homebrew, nvm and friends, so commands like `pnpm`
  * would not be found without this.
  */
 export function createShellEnvResolver(): () => Promise<NodeJS.ProcessEnv> {
   let cached: Promise<NodeJS.ProcessEnv> | null = null
   const fallback = (): NodeJS.ProcessEnv => {
-    const extra = ['/usr/local/bin', path.join(os.homedir(), '.local/bin'), '/usr/bin']
+    const extra = ['/opt/homebrew/bin', '/usr/local/bin']
     const current = (process.env.PATH ?? '').split(':').filter(Boolean)
     const merged = [...current, ...extra.filter((dir) => !current.includes(dir))]
     return { ...process.env, PATH: merged.join(':') }
   }
   const resolve = (): Promise<NodeJS.ProcessEnv> =>
     new Promise((done) => {
-      const shell = process.env.SHELL || agentShell()
+      const shell = process.env.SHELL || '/bin/zsh'
       const marker = `__ENV_${randomUUID()}__`
       let output = ''
       let settled = false

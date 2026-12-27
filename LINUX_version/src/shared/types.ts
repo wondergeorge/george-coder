@@ -78,6 +78,8 @@ export interface Settings {
   coderModel: string | null
   /** Model that checks the result against the request. Null means that separate check is skipped. */
   checkerModel: string | null
+  /** Model used to embed the codebase for semantic search. Null means pick one automatically. */
+  embeddingModel: string | null
   theme: 'light' | 'dark'
 }
 
@@ -90,6 +92,7 @@ export const DEFAULT_SETTINGS: Settings = {
   enabledModelIds: null,
   coderModel: null,
   checkerModel: null,
+  embeddingModel: null,
   theme: 'light'
 }
 
@@ -244,6 +247,15 @@ export interface TurnDiff {
   binary: boolean
 }
 
+// ------------------------------------------------------------ codebase index
+
+/** State of the semantic search index for the open project. */
+export type CodebaseIndexStatus =
+  | { state: 'off'; message: string }
+  | { state: 'probing'; message: string }
+  | { state: 'building'; done: number; total: number; message: string }
+  | { state: 'ready'; done: number; total: number; message: string }
+
 // ---------------------------------------------------------------- events
 
 export type AgentEvent =
@@ -255,6 +267,7 @@ export type AgentEvent =
   | { type: 'usage'; chatId: string; usage: Usage }
   | { type: 'chat-meta'; meta: ChatMeta }
   | { type: 'workspace-changed'; dirs: string[]; files: string[] }
+  | { type: 'index-status'; status: CodebaseIndexStatus }
   | { type: 'menu'; action: 'open-folder' | 'new-chat' | 'settings' }
 
 // ------------------------------------------------------------- bootstrap

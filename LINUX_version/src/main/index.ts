@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -11,12 +11,20 @@ import { Agent } from './agent/loop'
 import { ProcessManager, createShellEnvResolver } from './agent/processes'
 import { ChatManager } from './chats'
 import { Checkpoints } from './checkpoints'
+import { CodebaseIndex } from './index/indexer'
 import { OllamaClient } from './ollama'
 import { isApiProvider } from './providers/models'
 import { ModelRouter } from './providers/router'
 import { Store, providerKeySet, sanitizeSettings } from './store'
 import { cleanTerminalScripts, openInTerminal } from './terminal'
-import { WorkspaceWatcher, canonicalRoot, listDirectory, readFileView, resolveInWorkspace } from './workspace'
+import {
+  WorkspaceWatcher,
+  canonicalRoot,
+  listDirectory,
+  listMentionCandidates,
+  readFileView,
+  resolveInWorkspace
+} from './workspace'
 
 app.setName('George Coder')
 
@@ -47,6 +55,7 @@ let chats: ChatManager
 let checkpoints: Checkpoints
 let processes: ProcessManager
 let agent: Agent
+let index: CodebaseIndex
 let tempDir: string
 
 function emit(event: AgentEvent): void {
@@ -82,12 +91,17 @@ async function openWorkspace(dir: string): Promise<WorkspaceState> {
     agent.stopAll()
     processes.killAll()
     await watcher?.close()
+    await index?.closeWorkspace()
     workspace = root
-    watcher = new WorkspaceWatcher(root, (dirs, files) => emit({ type: 'workspace-changed', dirs, files }))
+    watcher = new WorkspaceWatcher(root, (dirs, files) => {
+      emit({ type: 'workspace-changed', dirs, files })
+      index.onFilesChanged(files)
+    })
     store.update((state) => {
       state.lastWorkspace = root
       state.recentWorkspaces = [root, ...state.recentWorkspaces.filter((entry) => entry !== root)].slice(0, 10)
     })
+    void index.openWorkspace(root)
   }
   mainWindow?.setTitle(`${path.basename(root)} — George Coder`)
   return workspaceStateFor(root, await chats.list(root))
@@ -98,6 +112,7 @@ async function closeWorkspace(): Promise<void> {
   processes.killAll()
   await watcher?.close()
   watcher = null
+  await index?.closeWorkspace()
   workspace = null
   store.update((state) => {
     state.lastWorkspace = null
@@ -118,7 +133,7 @@ function initialWorkspace(): string | null {
 
 // ------------------------------------------------------------------- IPC
 
-type Handlers = { [K in Exclude<keyof Api, 'onEvent' | 'platform'>]: Api[K] }
+type Handlers = { [K in Exclude<keyof Api, 'onEvent'>]: Api[K] }
 
 function registerIpc(): void {
   const handlers: Handlers = {
@@ -154,6 +169,12 @@ function registerIpc(): void {
     listDir: (relPath: string) => listDirectory(requireWorkspace(), String(relPath ?? '')),
     readFile: (relPath: string) => readFileView(requireWorkspace(), String(relPath)),
 
+    getIndexStatus: async () => index.getStatus(),
+
+    searchFiles: (query: string) => listMentionCandidates(requireWorkspace(), String(query ?? '')),
+
+
+
     listModels: () => models.listModels(),
 
     async setApiKey(provider, key) {
@@ -175,6 +196,7 @@ function registerIpc(): void {
       })
       ollama.setHost(next.ollamaHost)
       mainWindow?.setBackgroundColor(next.theme === 'dark' ? '#14161c' : '#e7edf5')
+      void index.settingsChanged()
       return next
     },
 
@@ -328,13 +350,7 @@ function isExternalUrl(url: string): boolean {
   return /^https?:\/\//i.test(url) && !(DEV_URL && url.startsWith(DEV_URL))
 }
 
-function windowIcon(): string | undefined {
-  const candidates = [path.join(process.resourcesPath, 'icon.png'), path.join(__dirname, '../../build/icon.png')]
-  return candidates.find((candidate) => existsSync(candidate))
-}
-
 function createWindow(): void {
-  const linux = process.platform === 'linux'
   mainWindow = new BrowserWindow({
     width: 1480,
     height: 920,
@@ -343,9 +359,8 @@ function createWindow(): void {
     show: false,
     title: 'George Coder',
     backgroundColor: store.state.settings.theme === 'dark' ? '#14161c' : '#e7edf5',
-    icon: windowIcon(),
-    // Linux keeps the desktop's window frame. hiddenInset is the Mac traffic-light title bar.
-    ...(linux ? {} : { titleBarStyle: 'hiddenInset' as const, trafficLightPosition: { x: 14, y: 15 } }),
+    titleBarStyle: 'hiddenInset',
+    trafficLightPosition: { x: 14, y: 15 },
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       sandbox: true,
@@ -440,13 +455,28 @@ if (!app.requestSingleInstanceLock()) {
     checkpoints = new Checkpoints((chatId) => store.checkpointsDir(chatId))
     const resolveEnv = createShellEnvResolver()
     processes = new ProcessManager(resolveEnv)
-    agent = new Agent({ store, ollama: models, chats, checkpoints, processes, tempDir })
+    index = new CodebaseIndex(
+      () => ({
+        localRuntime: store.state.settings.localRuntime,
+        host: store.state.settings.ollamaHost,
+        embeddingModel: store.state.settings.embeddingModel
+      }),
+      {
+        status: (status) => emit({ type: 'index-status', status }),
+        filesChanged: (files) => emit({ type: 'workspace-changed', dirs: [], files }),
+        // Files the index just covered are watched from now on; the watcher is
+        // already running, so nothing extra is needed here.
+        indexed: () => {}
+      },
+      path.join(userData, 'index')
+    )
+    agent = new Agent({ store, ollama: models, chats, checkpoints, processes, tempDir, index })
     // Warm up the shell environment so the first command does not wait for it.
     void resolveEnv()
     void cleanTerminalScripts(tempDir)
 
-    // The packaged app gets its icon from the package. Run from source on a Mac, the Dock would show Electron's.
-    if (!app.isPackaged && process.platform === 'darwin' && process.env.LOCAL_CURSOR_HIDDEN !== '1') {
+    // The packaged app gets its Dock icon from the app bundle. Run from source, it would show Electron's.
+    if (!app.isPackaged && process.env.LOCAL_CURSOR_HIDDEN !== '1') {
       try {
         app.dock?.setIcon(path.join(__dirname, '../../build/icon.png'))
       } catch {

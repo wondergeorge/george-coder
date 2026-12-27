@@ -83,6 +83,7 @@ export function sanitizeSettings(input: Partial<Settings>, base: Settings): Sett
   }
   if (input.coderModel === null || typeof input.coderModel === 'string') out.coderModel = input.coderModel || null
   if (input.checkerModel === null || typeof input.checkerModel === 'string') out.checkerModel = input.checkerModel || null
+  if (input.embeddingModel === null || typeof input.embeddingModel === 'string') out.embeddingModel = input.embeddingModel || null
   if (input.theme === 'light' || input.theme === 'dark') out.theme = input.theme
   return out
 }

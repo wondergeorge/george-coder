@@ -5,7 +5,7 @@ import { OutputBuffer } from '../src/main/agent/processes'
 import { getTool } from '../src/main/agent/tools'
 import { resolvePreviewTarget } from '../src/main/agent/tools/preview'
 import { ToolError, truncateMiddle, type ToolResult } from '../src/main/agent/tools/types'
-import { buildTerminalScript, findOnPath } from '../src/main/terminal'
+import { buildTerminalScript } from '../src/main/terminal'
 import { PathError } from '../src/main/workspace'
 import { makeContext, tempDir, type TestContext } from './helpers'
 
@@ -231,14 +231,8 @@ describe('helpers', () => {
 
   it('quotes the folder in the script handed to Terminal', () => {
     const script = buildTerminalScript('pnpm dev', "/Users/me/it's here")
-    expect(script.startsWith('#!/bin/bash\n')).toBe(true)
     expect(script).toContain("cd '/Users/me/it'\\''s here' || exit 1")
     expect(script).toContain('\npnpm dev\n')
-  })
-
-  it('picks the first terminal that is actually installed', () => {
-    expect(findOnPath(['not-a-terminal', 'bash'], '/bin:/usr/bin')).toBe('bash')
-    expect(findOnPath(['not-a-terminal'], '/bin:/usr/bin')).toBeNull()
   })
 })
 

@@ -15,7 +15,10 @@ export const TOOL_KINDS = {
   start_background_command: 'shell',
   read_command_output: 'shell',
   stop_command: 'shell',
-  screenshot_page: 'look'
+  screenshot_page: 'look',
+  search_codebase: 'read',
+  fetch_url: 'read',
+  web_search: 'read'
 } as const satisfies Record<string, ToolKind>
 
 export type ToolName = keyof typeof TOOL_KINDS
@@ -46,7 +49,7 @@ export function isToolAllowed(mode: Mode, name: string): boolean {
 const BASE_PROMPT = `You are a coding agent inside a desktop app. The user describes what they want and you do all the work yourself by calling tools. The user never edits files.
 
 Project folder: {workspace}
-Operating system: Linux
+Operating system: macOS
 Today: {date}
 
 Top level of the project folder:
@@ -60,8 +63,12 @@ How to work:
 - Report honestly. Say that something works only if you ran a check and saw it pass. If something is unfinished or failing, say so.
 - Keep replies short and in plain language. Do not paste whole files into the chat.`
 
+const READ_RULES = `
+- search_codebase finds code by meaning when you do not know the exact name: ask it things like "where sessions are saved" instead of guessing identifiers. Use glob and search when you know the exact text.
+- fetch_url reads a web page (documentation, an error you found online) as text; web_search finds pages by keywords. Both need an internet connection.`
+
 const SHELL_RULES = `
-- Shell commands run in bash in the project folder and need the user's approval. A rejected command means the user said no: do not retry it; find another way or ask.
+- Shell commands run in zsh in the project folder and need the user's approval. A rejected command means the user said no: do not retry it; find another way or ask.
 - run_command is for commands that finish (install, build, test). start_background_command is for commands that keep running (dev servers); read their output with read_command_output and stop them with stop_command when you are done. Never put "&" at the end of a command.
 - Commands cannot ask for input. Pass flags that make them non-interactive, for example --yes.
 - screenshot_page shows you a page. A plain HTML file needs no server: give its path, for example "index.html". For an app with a dev server, start the server and give the local URL (http://localhost:PORT/...). The screenshot arrives in the next message together with the page's console errors.`
@@ -107,5 +114,5 @@ export function buildSystemPrompt(input: PromptInput): string {
     .replace('{date}', () => input.date)
     .replace('{listing}', () => input.topLevel)
   const shell = input.mode === 'plan' ? '' : SHELL_RULES
-  return `${base}${shell}\n\n${MODE_PROMPTS[input.mode]}`
+  return `${base}${READ_RULES}${shell}\n\n${MODE_PROMPTS[input.mode]}`
 }

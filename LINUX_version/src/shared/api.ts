@@ -2,6 +2,7 @@ import type {
   AgentEvent,
   ApprovalDecision,
   Bootstrap,
+  CodebaseIndexStatus,
   ChatMeta,
   ChatSnapshot,
   DirEntry,
@@ -26,6 +27,11 @@ export interface Api {
   closeWorkspace(): Promise<void>
   listDir(relPath: string): Promise<DirEntry[]>
   readFile(relPath: string): Promise<FileView>
+
+  /** State of the semantic search index for the open project. */
+  getIndexStatus(): Promise<CodebaseIndexStatus>
+  /** Project files whose path contains `query`, for @-mentions. */
+  searchFiles(query: string): Promise<string[]>
 
   listModels(): Promise<ModelListResult>
   updateSettings(patch: Partial<Settings>): Promise<Settings>
@@ -54,9 +60,6 @@ export interface Api {
   getTurnDiff(chatId: string, turnId: string, path: string): Promise<TurnDiff | null>
 
   onEvent(listener: (event: AgentEvent) => void): () => void
-
-  /** "linux" for this build. The window uses it to drop the Mac title-bar layout. */
-  platform: string
 }
 
 export const IPC_EVENT_CHANNEL = 'agent:event'

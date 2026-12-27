@@ -15,7 +15,7 @@ import type { ModelMessage, ModelToolCall } from '../chatTypes'
 import type { Checkpoints } from '../checkpoints'
 import { AbortedError, hasCapability, isTransientModelError, type ModelClient, type OllamaMessage, type RawToolCall } from '../ollama'
 import { isSupportedImageMime, type Store } from '../store'
-import { PathError, describeTopLevel } from '../workspace'
+import { PathError, describeTopLevel, readFileView } from '../workspace'
 import { derivePrefix, isAllowlisted } from './allowlist'
 import {
   SUMMARY_SYSTEM_PROMPT,
@@ -32,7 +32,8 @@ import { buildSystemPrompt, isKnownTool, isToolAllowed, toolNamesForMode } from 
 import type { ProcessManager } from './processes'
 import { blockedWhileHandedOff, delegationNote, rolePlan, toolsForTurn, workerTools } from './roles'
 import { getTool } from './tools'
-import { ToolError, type ToolContext, type ToolResult } from './tools/types'
+import type { CodebaseIndex } from '../index/indexer'
+import { ToolError, type ToolContext, type ToolResult, type WebSearchService } from './tools/types'
 import { chooseTurnModel } from './vision'
 
 const MAX_IMAGES_PER_MESSAGE = 8
@@ -59,6 +60,10 @@ export interface AgentDeps {
   checkpoints: Checkpoints
   processes: ProcessManager
   tempDir: string
+  /** The semantic search index of the open project. */
+  index?: CodebaseIndex | null
+  /** Swaps out the real web search in tests. */
+  webSearch?: WebSearchService
   /** Called when the project's allowlist changes. */
   onAllowlistChanged?: (workspace: string) => void
 }
@@ -83,6 +88,44 @@ function normalizeToolCalls(raw: RawToolCall[]): ModelToolCall[] {
 
 /** Time a tool gets to wind down after the user pressed Stop, before the turn ends without it. */
 const STOP_GRACE_MS = 5000
+
+const MAX_MENTION_CHARS = 30_000
+const MAX_MENTIONS = 12
+
+/**
+ * Paths a message mentions with @path. At least one slash or dot is required,
+ * so @everyone and @bob are no mention, while @src/a.ts and @notes.md are.
+ */
+export function mentionPaths(raw: string): string[] {
+  return [...new Set([...raw.matchAll(/(?:^|\s)@((?:[\w\-]+\.)+[\w\-]+|[\w\-]+\/[\w.\-@]+(?:[/@][\w.\-@]+)*)/g)].map((match) => match[1]))].slice(0, MAX_MENTIONS)
+}
+
+/**
+ * Read the files a message mentions with @path, so the model sees their
+ * content without having to fetch it. Files that cannot be read are listed
+ * as missing; the message itself is passed through unchanged.
+ */
+export async function expandMentionFiles(
+  workspace: string,
+  raw: string
+): Promise<{ content: string; missing: string[] }> {
+  const mentions = mentionPaths(raw)
+  if (mentions.length === 0) return { content: '', missing: [] }
+  const parts: string[] = []
+  const missing: string[] = []
+  for (const mention of mentions) {
+    const view = await readFileView(workspace, mention)
+    if (view.kind !== 'text') {
+      missing.push(mention)
+      continue
+    }
+    const body = view.content.length > MAX_MENTION_CHARS
+      ? `${view.content.slice(0, MAX_MENTION_CHARS)}\n[... the rest of the file was left out ...]`
+      : view.content
+    parts.push(`--- ${mention} ---\n${body}`)
+  }
+  return { content: parts.join('\n\n'), missing }
+}
 
 /**
  * Tools end themselves when the user presses Stop. This is the safety net for
@@ -171,6 +214,7 @@ export class Agent {
     if (session.running || this.turns.has(session.id)) {
       return { ok: false, error: 'The agent is still working. Stop it first or wait until it is done.' }
     }
+    const expanded = await expandMentionFiles(session.data.meta.workspace, request.text)
     const text = request.text.trim()
     if (!text && request.images.length === 0) return { ok: false, error: 'The message is empty.' }
     if (request.images.length > MAX_IMAGES_PER_MESSAGE) {
@@ -205,7 +249,14 @@ export class Agent {
     this.turns.set(session.id, turn)
     chats.setRunning(session, true, request.model)
 
-    void this.runTurn(session, turn, { text, images, mode: request.mode, model: request.model }).catch((error) => {
+    void this.runTurn(session, turn, {
+      text,
+      images,
+      mode: request.mode,
+      model: request.model,
+      expandedContent: expanded.content,
+      expandedMissing: expanded.missing
+    }).catch((error) => {
       console.error('Turn failed unexpectedly:', error)
     })
     return { ok: true }
@@ -218,7 +269,7 @@ export class Agent {
   private async runTurn(
     session: ChatSession,
     turn: ActiveTurn,
-    input: { text: string; images: ImageRef[]; mode: Mode; model: string }
+    input: { text: string; images: ImageRef[]; mode: Mode; model: string; expandedContent?: string; expandedMissing?: string[] }
   ): Promise<void> {
     const { chats, checkpoints } = this.deps
     const turnId = randomUUID()
@@ -242,6 +293,23 @@ export class Agent {
         turnId
       })
       if (isFirstMessage) chats.setTitle(session, titleFromMessage(input.text, input.images.length > 0))
+      // @-mentioned files are shown to the model but not pasted into the bubble.
+      if (input.expandedContent) {
+        session.data.messages.push({
+          role: 'user',
+          synthetic: 'note',
+          turnId,
+          content: `Content of the files the user mentioned with @:\n${input.expandedContent}`
+        })
+      }
+      if (input.expandedMissing && input.expandedMissing.length > 0) {
+        session.data.messages.push({
+          role: 'user',
+          synthetic: 'note',
+          turnId,
+          content: `[Note from the app: the mentioned files ${input.expandedMissing.map((file) => `"${file}"`).join(', ')} could not be read (missing, binary or too large). Ask about them with your file tools if you need them.]`
+        })
+      }
       await chats.save(session)
 
       checkpoints.begin(session.id, turnId, workspace)
@@ -562,6 +630,8 @@ export class Agent {
       signal,
       processes,
       tempDir: this.deps.tempDir,
+      index: this.deps.index ?? null,
+      webSearch: this.deps.webSearch,
       recordBeforeWrite: (absPath) => checkpoints.recordBefore(session.id, turnId, absPath),
       patchItem: (patch) => chats.patchTool(session, itemId, patch),
       saveImage: (data, mime) => store.saveImage(session.id, data, mime),

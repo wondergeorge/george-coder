@@ -95,6 +95,7 @@ export function Settings() {
   const visionModels = models.filter((model) => model.capabilities.includes('vision') && model.capabilities.includes('tools'))
   const contextSizes = CONTEXT_SIZES.includes(settings.numCtx) ? CONTEXT_SIZES : [...CONTEXT_SIZES, settings.numCtx].sort((a, b) => a - b)
   const switchedOn = models.filter((model) => isSwitchedOn(model, settings.enabledModelIds) && isAgentModel(model))
+  const embeddingModels = models.filter((model) => (model.provider ?? 'ollama') === 'ollama' && /embed/i.test(model.name))
   const commands = [...COMMANDS, ...allowlist.filter((prefix) => !COMMANDS.includes(prefix))]
   const allCommandsOn = workspace !== null && commands.every((prefix) => allowlist.includes(prefix))
 
@@ -248,7 +249,19 @@ export function Settings() {
                 allowEmpty
                 onChange={(value) => void updateSettings({ checkerModel: value })}
               />
+              <JobMenu
+                label="Semantic search (embeddings)"
+                value={settings.embeddingModel}
+                models={embeddingModels}
+                empty="Automatic"
+                allowEmpty
+                onChange={(value) => void updateSettings({ embeddingModel: value })}
+              />
             </div>
+            <p className="settings-note">
+              Semantic search turns the project into vectors with a local embedding model so the agent can find code by
+              meaning. When no embedding model is installed it stays off and the agent uses text search instead.
+            </p>
           </div>
         )}
 

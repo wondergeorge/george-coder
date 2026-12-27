@@ -1,13 +1,15 @@
 import type { Mode } from '@shared/types'
 import type { OllamaTool } from '../../ollama'
 import { toolNamesForMode, type ToolName } from '../modes'
+import { codebaseTools } from './codebase'
 import { fsTools } from './fs'
 import { previewTools } from './preview'
 import { searchTools } from './search'
 import { shellTools } from './shell'
 import type { ToolDef } from './types'
+import { webTools } from './web'
 
-export const ALL_TOOLS: ToolDef[] = [...fsTools, ...searchTools, ...shellTools, ...previewTools]
+export const ALL_TOOLS: ToolDef[] = [...fsTools, ...searchTools, ...codebaseTools, ...webTools, ...shellTools, ...previewTools]
 
 const BY_NAME = new Map<string, ToolDef>(ALL_TOOLS.map((tool) => [tool.name, tool]))
 

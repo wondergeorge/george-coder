@@ -1,6 +1,10 @@
 import type { ImageRef, ToolItem } from '@shared/types'
 import type { ToolKind, ToolName } from '../modes'
 import type { ProcessManager } from '../processes'
+import type { CodebaseIndex } from '../../index/indexer'
+
+/** The query part of the web_search tool; tests replace it, the app talks to the internet. */
+export type WebSearchService = (query: string, apiKey?: string) => Promise<{ title: string; url: string; snippet: string }[]>
 
 /** An error whose message is meant for the model: it explains what went wrong and what to do instead. */
 export class ToolError extends Error {}
@@ -35,6 +39,10 @@ export interface ToolContext {
   saveImage(data: Buffer, mime: string): Promise<ImageRef>
   /** Folder for temporary files (scripts handed to Terminal). */
   tempDir: string
+  /** The semantic search index, when the app has one. May be null in tests. */
+  index: CodebaseIndex | null
+  /** Swaps out the real web search in tests. */
+  webSearch?: WebSearchService
 }
 
 export interface JsonSchemaProperty {

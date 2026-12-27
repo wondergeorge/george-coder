@@ -19,7 +19,10 @@ export interface TestContext extends ToolContext {
   patches: Partial<ToolItem>[]
 }
 
-export function makeContext(workspace: string, options: { approval?: ShellApproval } = {}): TestContext {
+export function makeContext(
+  workspace: string,
+  options: { approval?: ShellApproval; webSearch?: (query: string, apiKey?: string) => Promise<{ title: string; url: string; snippet: string }[]> } = {}
+): TestContext {
   const recorded: string[] = []
   const approvalsAsked: string[] = []
   const patches: Partial<ToolItem>[] = []
@@ -41,6 +44,8 @@ export function makeContext(workspace: string, options: { approval?: ShellApprov
     patchItem: (patch) => {
       patches.push(patch)
     },
-    saveImage: async (): Promise<ImageRef> => ({ id: 'test.png', mime: 'image/png' })
+    saveImage: async (): Promise<ImageRef> => ({ id: 'test.png', mime: 'image/png' }),
+    index: null,
+    webSearch: options.webSearch
   }
 }

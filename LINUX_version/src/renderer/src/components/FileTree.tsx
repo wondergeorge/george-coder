@@ -51,6 +51,19 @@ function TreeDir({ path, depth }: { path: string; depth: number }) {
   )
 }
 
+function IndexDot() {
+  const status = useApp((state) => state.indexStatus)
+  if (status.state === 'off') return null
+  return (
+    <span
+      className={`index-dot ${status.state}`}
+      title={status.message}
+      role="status"
+      aria-label={status.message}
+    />
+  )
+}
+
 export function FileTree() {
   const workspace = useApp((state) => state.workspace)
   const rootEntries = useApp((state) => state.dirs[''])
@@ -61,6 +74,7 @@ export function FileTree() {
     <aside className="sidebar" aria-label="Project files">
       <div className="sidebar-header" title={workspace}>
         {name}
+        <IndexDot />
       </div>
       <div className="tree" role="tree">
         <TreeDir path="" depth={0} />

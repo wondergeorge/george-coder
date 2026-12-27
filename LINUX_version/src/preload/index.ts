@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { IPC_EVENT_CHANNEL, type Api } from '@shared/api'
 import type { AgentEvent } from '@shared/types'
 
-type Invokable = Exclude<keyof Api, 'onEvent' | 'platform'>
+type Invokable = Exclude<keyof Api, 'onEvent'>
 
 /** Forward a call to the main process handler of the same name. */
 function invoke<K extends Invokable>(channel: K): Api[K] {
@@ -16,6 +16,8 @@ const api: Api = {
   closeWorkspace: invoke('closeWorkspace'),
   listDir: invoke('listDir'),
   readFile: invoke('readFile'),
+  getIndexStatus: invoke('getIndexStatus'),
+  searchFiles: invoke('searchFiles'),
   listModels: invoke('listModels'),
   updateSettings: invoke('updateSettings'),
   setApiKey: invoke('setApiKey'),
@@ -35,7 +37,6 @@ const api: Api = {
   openInTerminal: invoke('openInTerminal'),
   revertTurn: invoke('revertTurn'),
   getTurnDiff: invoke('getTurnDiff'),
-  platform: process.platform,
   onEvent(listener: (event: AgentEvent) => void) {
     const handler = (_event: IpcRendererEvent, payload: AgentEvent): void => listener(payload)
     ipcRenderer.on(IPC_EVENT_CHANNEL, handler)

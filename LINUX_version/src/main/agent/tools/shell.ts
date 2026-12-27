@@ -27,7 +27,7 @@ const REJECTED: ToolResult = {
 
 const HANDED_TO_TERMINAL: ToolResult = {
   content:
-    'The user chose to run this command themselves in a terminal window. Its output is not visible to you. If you need the result, ask the user what happened.',
+    'The user chose to run this command themselves in the Terminal app. Its output is not visible to you. If you need the result, ask the user what happened.',
   summary: 'opened in Terminal'
 }
 
@@ -79,7 +79,7 @@ const runCommand: ToolDef = {
   parameters: {
     type: 'object',
     properties: {
-      command: { type: 'string', description: 'The bash command to run.' },
+      command: { type: 'string', description: 'The zsh command to run.' },
       cwd: { type: 'string', description: 'Folder to run in, relative to the project folder. Defaults to the project folder.' },
       timeout_seconds: {
         type: 'integer',
@@ -149,7 +149,7 @@ const startBackgroundCommand: ToolDef = {
   parameters: {
     type: 'object',
     properties: {
-      command: { type: 'string', description: 'The bash command to start.' },
+      command: { type: 'string', description: 'The zsh command to start.' },
       cwd: { type: 'string', description: 'Folder to run in, relative to the project folder. Defaults to the project folder.' }
     },
     required: ['command']
