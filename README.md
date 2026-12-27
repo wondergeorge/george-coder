@@ -54,13 +54,11 @@ xattr -dr com.apple.quarantine "/Applications/George Coder.app"
 
 **Linux, 64-bit**
 
-Linux builds come with the next release; 0.2.0 is macOS only for now.
-
-[George Coder 0.1.3 AppImage](https://github.com/wondergeorge/george-coder/releases/download/v0.1.3/George-Coder-0.1.3-linux-x64.AppImage)
+[George Coder 0.2.0 AppImage](https://github.com/wondergeorge/george-coder/releases/download/v0.2.0/George-Coder-0.2.0-linux-x64.AppImage)
 
 ```bash
-chmod +x George-Coder-0.1.3-linux-x64.AppImage
-./George-Coder-0.1.3-linux-x64.AppImage
+chmod +x George-Coder-0.2.0-linux-x64.AppImage
+./George-Coder-0.2.0-linux-x64.AppImage
 ```
 
 A local model needs [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai), or MLX running on the same machine. An API model needs only the key from that provider.
