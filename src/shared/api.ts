@@ -2,6 +2,7 @@ import type {
   AgentEvent,
   ApprovalDecision,
   Bootstrap,
+  CodebaseIndexStatus,
   ChatMeta,
   ChatSnapshot,
   DirEntry,
@@ -26,6 +27,11 @@ export interface Api {
   closeWorkspace(): Promise<void>
   listDir(relPath: string): Promise<DirEntry[]>
   readFile(relPath: string): Promise<FileView>
+
+  /** State of the semantic search index for the open project. */
+  getIndexStatus(): Promise<CodebaseIndexStatus>
+  /** Project files whose path contains `query`, for @-mentions. */
+  searchFiles(query: string): Promise<string[]>
 
   listModels(): Promise<ModelListResult>
   updateSettings(patch: Partial<Settings>): Promise<Settings>

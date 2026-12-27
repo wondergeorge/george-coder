@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type Dispatch,
+  type KeyboardEvent,
+  type SetStateAction
+} from 'react'
 import type { Mode, ModelInfo, Settings } from '@shared/types'
 import { useApp } from '../store'
 import { ModeSelector } from './ModeSelector'
@@ -20,6 +30,77 @@ const PLACEHOLDERS: Record<Mode, string> = {
   plan: 'What should we figure out first?',
   develop: 'What should we build?',
   debug: "What isn't working?"
+}
+
+/** The @-mention being typed: the path-like word after the last "@" that starts a token. */
+function activeMention(text: string, caret: number): string | null {
+  const before = text.slice(0, caret)
+  const match = /(?:^|\s)@([\w.\-]*(?:\/[\w.\-]*)?)$/.exec(before)
+  return match ? match[1] : null
+}
+
+/**
+ * The file list behind the open @-mention. Kept here so the textarea can use
+ * the same list for its arrow and Enter keys.
+ */
+function useMentionPaths(query: string | null): { paths: string[]; setSelected: Dispatch<SetStateAction<number>>; selected: number } {
+  const searchFiles = useApp((state) => state.searchFiles)
+  const [paths, setPaths] = useState<string[]>([])
+  const [selected, setSelected] = useState(0)
+
+  useEffect(() => {
+    if (query === null) {
+      setPaths([])
+      return
+    }
+    let stale = false
+    void searchFiles(query).then((found) => {
+      if (!stale) {
+        setPaths(found)
+        setSelected(0)
+      }
+    })
+    return () => {
+      stale = true
+    }
+  }, [query, searchFiles])
+
+  return { paths, selected, setSelected }
+}
+
+function FileMentionPicker({
+  paths,
+  selected,
+  onPick,
+  onHover
+}: {
+  paths: string[]
+  selected: number
+  onPick: (path: string) => void
+  onHover: (index: number) => void
+}) {
+  if (paths.length === 0) return null
+  return (
+    <div className="mention-picker" role="listbox" aria-label="Files to mention">
+      {paths.slice(0, 8).map((file, index) => (
+        <button
+          key={file}
+          type="button"
+          role="option"
+          aria-selected={index === selected}
+          className={index === selected ? 'active' : ''}
+          title={file}
+          onMouseDown={(event) => {
+            event.preventDefault()
+            onPick(file)
+          }}
+          onMouseEnter={() => onHover(index)}
+        >
+          @{file}
+        </button>
+      ))}
+    </div>
+  )
 }
 
 /** Every attachment is re-encoded as PNG, downscaled if needed, because that is what all vision models accept. */
@@ -78,6 +159,8 @@ export function Composer() {
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [dragging, setDragging] = useState(false)
   const [sending, setSending] = useState(false)
+  const [mention, setMention] = useState<string | null>(null)
+  const { paths: pickerPaths, selected: mentionSelected, setSelected: setMentionSelected } = useMentionPaths(mention)
   const textarea = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const attachmentCount = useRef(0)
@@ -134,11 +217,51 @@ export function Composer() {
     }
   }
 
+  const pickMention = (file: string): void => {
+    const element = textarea.current
+    const caret = element?.selectionStart ?? text.length
+    const before = text.slice(0, caret).replace(/@[\w.\-\/]*$/, `@${file} `)
+    setText(before + text.slice(caret))
+    setMention(null)
+    requestAnimationFrame(() => {
+      element?.focus()
+      element?.setSelectionRange(before.length, before.length)
+    })
+  }
+
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>): void => {
+    // While the @-menu is open, its keys choose a file instead of sending.
+    if (mention !== null && pickerPaths.length > 0) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault()
+        setMentionSelected((value) =>
+          event.key === 'ArrowDown' ? Math.min(value + 1, pickerPaths.length - 1) : Math.max(value - 1, 0)
+        )
+        return
+      }
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        const picked = pickerPaths[mentionSelected]
+        if (picked) {
+          event.preventDefault()
+          pickMention(picked)
+        }
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setMention(null)
+        return
+      }
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault()
       void submit()
     }
+  }
+
+  const onChangeText = (value: string): void => {
+    setText(value)
+    setMention(activeMention(value, textarea.current?.selectionStart ?? value.length))
   }
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
@@ -187,17 +310,24 @@ export function Composer() {
         </div>
       )}
       {hint && <div className="composer-hint">{hint}</div>}
-      <textarea
-        ref={textarea}
-        className="composer-input"
-        rows={2}
-        value={text}
-        placeholder={PLACEHOLDERS[mode]}
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={onKeyDown}
-        onPaste={onPaste}
-        aria-label="Message to the agent"
-      />
+      <div className="composer-input-wrap">
+        {mention !== null && (
+          <FileMentionPicker paths={pickerPaths} selected={mentionSelected} onPick={pickMention} onHover={setMentionSelected} />
+        )}
+        <textarea
+          ref={textarea}
+          className="composer-input"
+          rows={2}
+          value={text}
+          placeholder={PLACEHOLDERS[mode]}
+          onChange={(event) => onChangeText(event.target.value)}
+          onKeyDown={onKeyDown}
+          onPaste={onPaste}
+          onClick={() => setMention(activeMention(text, textarea.current?.selectionStart ?? text.length))}
+          onBlur={() => setMention(null)}
+          aria-label="Message to the agent"
+        />
+      </div>
       <div className="composer-bar">
         <ModeSelector disabled={running} />
         <ModelPicker disabled={running} />

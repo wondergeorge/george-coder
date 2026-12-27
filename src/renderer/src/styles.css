@@ -1244,6 +1244,9 @@ pre {
   border-color: var(--accent);
   background: var(--accent-soft);
 }
+.composer-input-wrap {
+  position: relative;
+}
 .composer-input {
   display: block;
   width: 100%;
@@ -1255,6 +1258,75 @@ pre {
   background: transparent;
   line-height: 1.5;
   user-select: text;
+}
+.mention-picker {
+  position: absolute;
+  left: 4px;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  min-width: 260px;
+  max-width: 420px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px #3a46601f;
+}
+.mention-picker button {
+  display: block;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.mention-picker button.active {
+  background: var(--accent-soft);
+}
+.index-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 7px;
+  border-radius: 50%;
+  vertical-align: middle;
+  background: var(--muted);
+}
+.index-dot.building,
+.index-dot.probing {
+  background: #f0a03c;
+  animation: index-pulse 1.4s ease-in-out infinite;
+}
+.index-dot.ready {
+  background: #43b581;
+}
+@keyframes index-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.settings-note {
+  margin: 14px 2px 0;
+  max-width: 560px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.5;
 }
 .composer-input::placeholder {
   color: var(--muted);

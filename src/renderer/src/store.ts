@@ -5,6 +5,7 @@ import type {
   ApprovalDecision,
   AssistantItem,
   ChatItem,
+  CodebaseIndexStatus,
   ChatMeta,
   ChatSnapshot,
   DirEntry,
@@ -52,6 +53,8 @@ interface AppState {
   settingsSection: 'models' | null
   providerKeys: Partial<Record<ProviderId, boolean>>
   toast: string | null
+  /** State of the semantic search index for the open project. */
+  indexStatus: CodebaseIndexStatus
 
   init(): Promise<void>
   pickWorkspace(): Promise<void>
@@ -79,6 +82,7 @@ interface AppState {
   closeViewer(): void
   setSettingsOpen(open: boolean, section?: 'models' | null): void
   showToast(message: string | null): void
+  searchFiles(query: string): Promise<string[]>
 }
 
 const api = window.api
@@ -131,6 +135,7 @@ export const useApp = create<AppState>((set, get) => {
     void get().loadDir('')
     const last = state.lastChatId ? await api.loadChat(state.lastChatId) : null
     set({ chat: last ?? (await api.createChat()) })
+    void api.getIndexStatus().then((status) => set({ indexStatus: status })).catch(() => {})
   }
 
   function patchChat(chatId: string, update: (chat: ChatSnapshot) => ChatSnapshot): void {
@@ -175,6 +180,9 @@ export const useApp = create<AppState>((set, get) => {
         patchChat(event.meta.id, (chat) => ({ ...chat, title: event.meta.title, updatedAt: event.meta.updatedAt }))
         break
       }
+      case 'index-status':
+        set({ indexStatus: event.status })
+        break
       case 'workspace-changed': {
         const { dirs, viewer } = get()
         for (const dir of event.dirs) {
@@ -216,6 +224,7 @@ export const useApp = create<AppState>((set, get) => {
     settingsSection: null,
     providerKeys: {},
     toast: null,
+    indexStatus: { state: 'off', message: 'Semantic search is off.' },
 
     async init() {
       if (initialised) return
@@ -262,6 +271,14 @@ export const useApp = create<AppState>((set, get) => {
     async closeWorkspace() {
       await api.closeWorkspace()
       set({ workspace: null, chat: null, chatList: [], dirs: {}, expanded: {}, viewer: null })
+    },
+
+    async searchFiles(query: string) {
+      try {
+        return await api.searchFiles(query)
+      } catch {
+        return []
+      }
     },
 
     async refreshModels() {

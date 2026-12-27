@@ -4,7 +4,7 @@ import { ALL_TOOLS, getTool, ollamaToolsForMode } from '../src/main/agent/tools'
 
 describe('mode tool filtering', () => {
   it('offers only read tools in Plan mode', () => {
-    expect(toolNamesForMode('plan').sort()).toEqual(['glob', 'list_dir', 'read_file', 'search'])
+    expect(toolNamesForMode('plan').sort()).toEqual(['fetch_url', 'glob', 'list_dir', 'read_file', 'search', 'search_codebase', 'web_search'])
     for (const name of toolNamesForMode('plan')) expect(TOOL_KINDS[name]).toBe('read')
   })
 
@@ -43,7 +43,7 @@ describe('mode tool filtering', () => {
 
   it('sends the model only the tools of the mode', () => {
     const planTools = ollamaToolsForMode('plan').map((tool) => tool.function.name)
-    expect(planTools.sort()).toEqual(['glob', 'list_dir', 'read_file', 'search'])
+    expect(planTools.sort()).toEqual(['fetch_url', 'glob', 'list_dir', 'read_file', 'search', 'search_codebase', 'web_search'])
     expect(ollamaToolsForMode('develop')).toHaveLength(ALL_TOOL_NAMES.length)
     for (const tool of ollamaToolsForMode('debug')) {
       expect(tool.type).toBe('function')
@@ -61,6 +61,11 @@ describe('mode tool filtering', () => {
     }
     expect(buildSystemPrompt({ ...input, mode: 'plan' })).toContain('Mode: Plan')
     expect(buildSystemPrompt({ ...input, mode: 'plan' })).not.toContain('run_command is for')
+    // The read tools are explained in every mode, Plan included.
+    for (const mode of ['plan', 'develop', 'debug'] as const) {
+      expect(buildSystemPrompt({ ...input, mode })).toContain('search_codebase')
+      expect(buildSystemPrompt({ ...input, mode })).toContain('fetch_url')
+    }
     expect(buildSystemPrompt({ ...input, mode: 'develop' })).toContain('screenshot_page')
     expect(buildSystemPrompt({ ...input, mode: 'debug' })).toContain('hypotheses')
   })

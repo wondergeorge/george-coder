@@ -121,6 +121,47 @@ export async function listDirectory(root: string, relPath: string): Promise<DirE
   return entries
 }
 
+/**
+ * Paths of project files whose path contains `query`, for the @-mention menu.
+ * Listed through ripgrep so .gitignore is honoured; binary-looking files are
+ * filtered by the caller. Capped so the menu never waits on a huge folder.
+ */
+export async function listMentionCandidates(root: string, query: string, limit = 300): Promise<string[]> {
+  const { spawn } = await import('node:child_process')
+  const { ripgrepPath } = await import('./agent/tools/search')
+  const binary = await ripgrepPath()
+  const needle = query.trim().toLowerCase()
+  return await new Promise<string[]>((resolve) => {
+    const child = spawn(binary, ['--files', '--hidden', '--sort', 'path', '--', '.'], {
+      cwd: root,
+      stdio: ['ignore', 'pipe', 'ignore']
+    })
+    let stdout = ''
+    const timer = setTimeout(() => child.kill('SIGKILL'), 5000)
+    child.stdout.on('data', (data: Buffer) => {
+      if (stdout.length < 2 * 1024 * 1024) stdout += data.toString('utf8')
+    })
+    child.on('error', () => {
+      clearTimeout(timer)
+      resolve([])
+    })
+    child.on('close', () => {
+      clearTimeout(timer)
+      const paths = stdout
+        .split('\n')
+        .map((line) => line.replace(/^\.\//, ''))
+        .filter((line) => line.length > 0 && line !== '.DS_Store')
+      if (!needle) return resolve(paths.slice(0, limit))
+      const matches: string[] = []
+      for (const file of paths) {
+        if (file.toLowerCase().includes(needle)) matches.push(file)
+        if (matches.length >= limit) break
+      }
+      resolve(matches)
+    })
+  })
+}
+
 export function looksBinary(buffer: Buffer): boolean {
   const end = Math.min(buffer.length, 8192)
   for (let i = 0; i < end; i++) if (buffer[i] === 0) return true

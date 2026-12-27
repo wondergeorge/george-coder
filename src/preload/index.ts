@@ -16,6 +16,8 @@ const api: Api = {
   closeWorkspace: invoke('closeWorkspace'),
   listDir: invoke('listDir'),
   readFile: invoke('readFile'),
+  getIndexStatus: invoke('getIndexStatus'),
+  searchFiles: invoke('searchFiles'),
   listModels: invoke('listModels'),
   updateSettings: invoke('updateSettings'),
   setApiKey: invoke('setApiKey'),

@@ -303,7 +303,7 @@ describe('Plan mode', () => {
     await h.finished()
 
     const offered = (h.ollama.requests[0].tools ?? []).map((tool) => tool.function.name)
-    expect(offered.sort()).toEqual(['glob', 'list_dir', 'read_file', 'search'])
+    expect(offered.sort()).toEqual(['fetch_url', 'glob', 'list_dir', 'read_file', 'search', 'search_codebase', 'web_search'])
     expect(existsSync(path.join(h.workspace, 'index.html'))).toBe(false)
     expect(h.tools()[0].status).toBe('error')
     expect(toolResults(h.ollama.requests[1])[0]).toContain('not available in Plan mode')
