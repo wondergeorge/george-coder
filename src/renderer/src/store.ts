@@ -6,6 +6,7 @@ import type {
   AssistantItem,
   ChatItem,
   CodebaseIndexStatus,
+  NewFile,
   ChatMeta,
   ChatSnapshot,
   DirEntry,
@@ -71,7 +72,7 @@ interface AppState {
   newChat(): Promise<void>
   selectChat(chatId: string): Promise<void>
   deleteChat(chatId: string): Promise<void>
-  send(text: string, images: NewImage[], modeOverride?: Mode): Promise<boolean>
+  send(text: string, images: NewImage[], modeOverride?: Mode, files?: NewFile[]): Promise<boolean>
   stop(): void
   respondApproval(approvalId: string, decision: ApprovalDecision): void
   revertTurn(turnId: string): Promise<void>
@@ -350,7 +351,7 @@ export const useApp = create<AppState>((set, get) => {
       if (get().chat?.id === chatId) set({ chat: await api.createChat() })
     },
 
-    async send(text, images, modeOverride) {
+    async send(text, images, modeOverride, files) {
       const state = get()
       if (!state.workspace) return false
       if (!state.model) {
@@ -365,7 +366,7 @@ export const useApp = create<AppState>((set, get) => {
           chat = await api.createChat()
           set({ chat })
         }
-        const result = await api.sendMessage({ chatId: chat.id, text, images, mode, model: state.model })
+        const result = await api.sendMessage({ chatId: chat.id, text, images, files: files ?? [], mode, model: state.model })
         if (!result.ok) set({ toast: result.error ?? 'The message could not be sent.' })
         return result.ok
       } catch (error) {

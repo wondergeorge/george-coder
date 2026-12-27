@@ -9,16 +9,42 @@ import {
   type KeyboardEvent,
   type SetStateAction
 } from 'react'
-import type { Mode, ModelInfo, Settings } from '@shared/types'
+import type { Mode, ModelInfo, NewFile, Settings } from '@shared/types'
 import { useApp } from '../store'
 import { ModeSelector } from './ModeSelector'
 import { ModelPicker } from './ModelPicker'
-import { CloseIcon, ImageIcon, SendIcon, StopIcon } from './icons'
+import { CloseIcon, FileIcon, ImageIcon, SendIcon, StopIcon } from './icons'
 
 interface Attachment {
   id: string
   dataBase64: string
   previewUrl: string
+}
+
+/** A document attached to the message: kept as base64 until the turn is sent. */
+interface DocumentAttachment {
+  id: string
+  name: string
+  size: number
+  mime: string
+  dataBase64: string
+}
+
+const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
+
+function formatBytes(size: number): string {
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`
+  return `${(size / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function readAsBase64(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).slice(String(reader.result).indexOf(',') + 1))
+    reader.onerror = () => reject(new Error('The file could not be read.'))
+    reader.readAsDataURL(file)
+  })
 }
 
 /** Longest side of an attached image after downscaling; larger images only cost context. */
@@ -157,6 +183,7 @@ export function Composer() {
 
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [documents, setDocuments] = useState<DocumentAttachment[]>([])
   const [dragging, setDragging] = useState(false)
   const [sending, setSending] = useState(false)
   const [mention, setMention] = useState<string | null>(null)
@@ -164,7 +191,7 @@ export function Composer() {
   const textarea = useRef<HTMLTextAreaElement>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const attachmentCount = useRef(0)
-  attachmentCount.current = attachments.length
+  attachmentCount.current = attachments.length + documents.length
 
   // Grow the textarea with its content, up to a limit.
   useEffect(() => {
@@ -179,41 +206,59 @@ export function Composer() {
   }, [chatId])
 
   const addFiles = useCallback(
-    async (files: Blob[]) => {
+    async (files: File[]) => {
       const images = files.filter((file) => ACCEPTED_TYPES.includes(file.type))
-      if (images.length === 0) {
-        if (files.length > 0) showToast('Only images can be attached (PNG, JPEG, WebP or GIF).')
-        return
-      }
-      const added: Attachment[] = []
-      for (const image of images) {
+      const docs = files.filter((file) => !ACCEPTED_TYPES.includes(file.type))
+      if (images.length === 0 && docs.length === 0) return
+
+      const room = MAX_ATTACHMENTS - attachmentCount.current
+      const addedImages: Attachment[] = []
+      for (const image of images.slice(0, room)) {
         try {
-          added.push(await toAttachment(image))
+          addedImages.push(await toAttachment(image))
         } catch {
           showToast('One of the images could not be read.')
         }
       }
-      if (attachmentCount.current + added.length > MAX_ATTACHMENTS) {
-        showToast(`At most ${MAX_ATTACHMENTS} images can be attached to one message.`)
+      const addedDocs: DocumentAttachment[] = []
+      for (const doc of docs.slice(0, room - addedImages.length)) {
+        if (doc.size > MAX_DOCUMENT_BYTES) {
+          showToast(`"${doc.name}" is larger than 20 MB and was not attached.`)
+          continue
+        }
+        try {
+          const dataBase64 = await readAsBase64(doc)
+          addedDocs.push({ id: crypto.randomUUID(), name: doc.name, size: doc.size, mime: doc.type || 'application/octet-stream', dataBase64 })
+        } catch {
+          showToast(`"${doc.name}" could not be read.`)
+        }
       }
-      setAttachments((current) => [...current, ...added].slice(0, MAX_ATTACHMENTS))
+      if (images.length + docs.length > room) {
+        showToast(`At most ${MAX_ATTACHMENTS} images and documents can be attached to one message.`)
+      }
+      if (addedImages.length > 0) setAttachments((current) => [...current, ...addedImages].slice(0, MAX_ATTACHMENTS))
+      if (addedDocs.length > 0) setDocuments((current) => [...current, ...addedDocs].slice(0, MAX_ATTACHMENTS))
     },
     [showToast]
   )
 
-  const canSend = !running && !sending && (text.trim().length > 0 || attachments.length > 0)
+  const canSend = !running && !sending && (text.trim().length > 0 || attachments.length > 0 || documents.length > 0)
 
   const submit = async (): Promise<void> => {
     if (!canSend) return
     setSending(true)
+    const files: NewFile[] = documents.map((doc) => ({ name: doc.name, mime: doc.mime, size: doc.size, dataBase64: doc.dataBase64 }))
     const ok = await send(
       text,
-      attachments.map((attachment) => ({ mime: 'image/png', dataBase64: attachment.dataBase64 }))
+      attachments.map((attachment) => ({ mime: 'image/png', dataBase64: attachment.dataBase64 })),
+      undefined,
+      files
     )
     setSending(false)
     if (ok) {
       setText('')
       setAttachments([])
+      setDocuments([])
     }
   }
 
@@ -266,7 +311,7 @@ export function Composer() {
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
     const files = [...event.clipboardData.files]
-    if (files.some((file) => file.type.startsWith('image/'))) {
+    if (files.length > 0) {
       event.preventDefault()
       void addFiles(files)
     }
@@ -292,7 +337,7 @@ export function Composer() {
       onDragLeave={() => setDragging(false)}
       onDrop={onDrop}
     >
-      {attachments.length > 0 && (
+      {(attachments.length > 0 || documents.length > 0) && (
         <div className="attachments">
           {attachments.map((attachment) => (
             <div key={attachment.id} className="attachment">
@@ -302,6 +347,21 @@ export function Composer() {
                 className="attachment-remove"
                 aria-label="Remove image"
                 onClick={() => setAttachments((current) => current.filter((entry) => entry.id !== attachment.id))}
+              >
+                <CloseIcon size={10} />
+              </button>
+            </div>
+          ))}
+          {documents.map((doc) => (
+            <div key={doc.id} className="document-chip" title={doc.name}>
+              <FileIcon size={13} className="tree-icon" />
+              <span className="document-chip-name">{doc.name}</span>
+              <span className="document-chip-size">{formatBytes(doc.size)}</span>
+              <button
+                type="button"
+                className="attachment-remove"
+                aria-label={`Remove ${doc.name}`}
+                onClick={() => setDocuments((current) => current.filter((entry) => entry.id !== doc.id))}
               >
                 <CloseIcon size={10} />
               </button>
@@ -336,7 +396,6 @@ export function Composer() {
         <input
           ref={fileInput}
           type="file"
-          accept={ACCEPTED_TYPES.join(',')}
           multiple
           hidden
           onChange={(event) => {
@@ -347,8 +406,8 @@ export function Composer() {
         <button
           type="button"
           className="icon-button"
-          title="Attach a screenshot (you can also paste or drop one)"
-          aria-label="Attach image"
+          title="Attach a screenshot or a document (you can also paste or drop one)"
+          aria-label="Attach image or document"
           onClick={() => fileInput.current?.click()}
         >
           <ImageIcon size={16} />

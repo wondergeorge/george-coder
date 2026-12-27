@@ -7,11 +7,21 @@ import { Dropdown } from './Dropdown'
 import { Logo } from './Logo'
 import { Markdown } from './Markdown'
 import { ToolCallCard } from './ToolCallCard'
-import { ChevronDown, ChevronRight, HistoryIcon, InfoIcon, PlusIcon, Spinner, TrashIcon, UndoIcon, WarningIcon } from './icons'
+import { ChevronDown, ChevronRight, FileIcon, HistoryIcon, InfoIcon, PlusIcon, Spinner, TrashIcon, UndoIcon, WarningIcon } from './icons'
 
 function UserMessage({ item, imageUrl, onOpenImage }: { item: UserItem; imageUrl: (id: string) => string; onOpenImage: (url: string) => void }) {
   return (
     <div className="message user">
+      {item.files && item.files.length > 0 && (
+        <div className="message-files">
+          {item.files.map((file) => (
+            <span key={file.id} className="message-file" title={file.readable ? file.name : `${file.name} could not be read`}>
+              <FileIcon size={12} />
+              {file.name}
+            </span>
+          ))}
+        </div>
+      )}
       {item.images.length > 0 && (
         <div className="message-images">
           {item.images.map((image) => {

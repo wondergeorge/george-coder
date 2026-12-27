@@ -293,6 +293,29 @@ export class Store {
     }
   }
 
+  // ----------------------------------------------------------- attachments
+
+  /** Store an attached document under a UUID-prefixed name; the prefix keeps ids unique. */
+  async saveFile(chatId: string, name: string, data: Buffer): Promise<string> {
+    const safe = path.basename(name).replace(/[^\w.\- ]/g, '_').slice(0, 120) || 'attachment'
+    const dir = path.join(this.chatDir(chatId), 'files')
+    await fs.mkdir(dir, { recursive: true })
+    const id = `${randomUUID()}-${safe}`
+    await fs.writeFile(path.join(dir, id), data)
+    return id
+  }
+
+  /** The stored name is the id without its UUID prefix, so no second lookup is needed. */
+  async readFileBuffer(chatId: string, fileId: string): Promise<{ name: string; data: Buffer } | null> {
+    if (!/^[0-9a-f-]{36}-[\w.\- ]{1,140}$/.test(fileId)) return null
+    const dash = fileId.indexOf('-', 36)
+    try {
+      return { name: fileId.slice(dash + 1), data: await fs.readFile(path.join(this.chatDir(chatId), 'files', fileId)) }
+    } catch {
+      return null
+    }
+  }
+
   // --------------------------------------------------------------- helpers
 
   /** Write JSON atomically; writes to the same file are serialised. */

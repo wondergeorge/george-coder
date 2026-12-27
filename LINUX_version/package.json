@@ -1,7 +1,7 @@
 {
   "name": "local-cursor",
   "productName": "George Coder",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A local agentic development app: chat with an Ollama-powered coding agent that builds, runs and checks its own work.",
   "homepage": "https://github.com/wondergeorge/local_cursor",
   "private": true,
@@ -67,12 +67,22 @@
       "esbuild"
     ],
     "supportedArchitectures": {
-      "os": ["darwin", "linux"],
-      "cpu": ["x64", "arm64"]
+      "os": [
+        "darwin",
+        "linux"
+      ],
+      "cpu": [
+        "x64",
+        "arm64"
+      ]
     }
   },
   "dependencies": {
-    "@vscode/ripgrep": "^1.18.0"
+    "@vscode/ripgrep": "^1.18.0",
+    "jszip": "^3.10.2",
+    "mammoth": "^1.13.1",
+    "pdfjs-dist": "^6.5.438",
+    "xlsx": "^0.18.5"
   },
   "optionalDependencies": {
     "@vscode/ripgrep-linux-x64": "1.18.0",

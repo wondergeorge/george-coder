@@ -3,6 +3,7 @@ import { MODE_LABELS } from '@shared/types'
 import type {
   ApprovalDecision,
   AssistantItem,
+  AttachedFile,
   ImageRef,
   Mode,
   ModelInfo,
@@ -10,6 +11,7 @@ import type {
   SendResult,
   ToolItem
 } from '@shared/types'
+import { extractAttachment, isAttachable } from '../attachments'
 import type { ChatManager, ChatSession } from '../chats'
 import type { ModelMessage, ModelToolCall } from '../chatTypes'
 import type { Checkpoints } from '../checkpoints'
@@ -36,8 +38,10 @@ import type { CodebaseIndex } from '../index/indexer'
 import { ToolError, type ToolContext, type ToolResult, type WebSearchService } from './tools/types'
 import { chooseTurnModel } from './vision'
 
-const MAX_IMAGES_PER_MESSAGE = 8
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+/** Images and documents together; more would fill the context before the turn starts. */
+const MAX_ATTACHMENTS = 8
+const MAX_FILE_BYTES = 20 * 1024 * 1024
 /** Consecutive finished replies with no text and no tool call before the turn stops. */
 export const MAX_EMPTY_REPLIES = 5
 /** Consecutive dropped connections before the turn stops. A successful reply resets this. */
@@ -216,9 +220,19 @@ export class Agent {
     }
     const expanded = await expandMentionFiles(session.data.meta.workspace, request.text)
     const text = request.text.trim()
-    if (!text && request.images.length === 0) return { ok: false, error: 'The message is empty.' }
-    if (request.images.length > MAX_IMAGES_PER_MESSAGE) {
-      return { ok: false, error: `At most ${MAX_IMAGES_PER_MESSAGE} images can be attached to one message.` }
+    const attachments = request.files ?? []
+    if (!text && request.images.length === 0 && attachments.length === 0) return { ok: false, error: 'The message is empty.' }
+    if (request.images.length + attachments.length > MAX_ATTACHMENTS) {
+      return { ok: false, error: `At most ${MAX_ATTACHMENTS} images and documents can be attached to one message.` }
+    }
+    for (const file of attachments) {
+      if (!isAttachable(file.name)) {
+        return { ok: false, error: `"${file.name}" is a compressed archive. Unzip it and attach the documents inside.` }
+      }
+      const size = Buffer.from(file.dataBase64, 'base64').length
+      if (size === 0 || size > MAX_FILE_BYTES) {
+        return { ok: false, error: `"${file.name}" is empty or larger than 20 MB.` }
+      }
     }
 
     let models = this.deps.ollama.knownModels
@@ -243,6 +257,20 @@ export class Agent {
       images.push(await store.saveImage(session.id, data, image.mime))
     }
 
+    // Documents are stored and read before the turn starts, so a broken file
+    // is explained right away instead of halfway through the work.
+    const attached: AttachedFile[] = []
+    const fileTexts: { name: string; text: string; truncated: boolean }[] = []
+    const unreadable: string[] = []
+    for (const file of attachments) {
+      const data = Buffer.from(file.dataBase64, 'base64')
+      const id = await store.saveFile(session.id, file.name, data)
+      const extraction = await extractAttachment(file.name, data)
+      attached.push({ id, name: file.name, size: data.length, readable: extraction.reason === null })
+      if (extraction.reason === null) fileTexts.push({ name: file.name, text: extraction.text, truncated: extraction.truncated })
+      else unreadable.push(extraction.reason)
+    }
+
     session.data.mode = request.mode
     session.data.model = request.model
     const turn: ActiveTurn = { abort: new AbortController(), approvals: new Map() }
@@ -252,6 +280,9 @@ export class Agent {
     void this.runTurn(session, turn, {
       text,
       images,
+      files: attached,
+      fileTexts,
+      unreadable,
       mode: request.mode,
       model: request.model,
       expandedContent: expanded.content,
@@ -269,7 +300,17 @@ export class Agent {
   private async runTurn(
     session: ChatSession,
     turn: ActiveTurn,
-    input: { text: string; images: ImageRef[]; mode: Mode; model: string; expandedContent?: string; expandedMissing?: string[] }
+    input: {
+      text: string
+      images: ImageRef[]
+      files?: AttachedFile[]
+      fileTexts?: { name: string; text: string; truncated: boolean }[]
+      unreadable?: string[]
+      mode: Mode
+      model: string
+      expandedContent?: string
+      expandedMissing?: string[]
+    }
   ): Promise<void> {
     const { chats, checkpoints } = this.deps
     const turnId = randomUUID()
@@ -283,15 +324,28 @@ export class Agent {
         turnId,
         text: input.text,
         images: input.images,
+        files: input.files && input.files.length > 0 ? input.files : undefined,
         mode: input.mode,
         model: input.model
       })
       session.data.messages.push({
         role: 'user',
-        content: input.text || 'See the attached image.',
+        content: input.text || (input.images.length > 0 ? 'See the attached image.' : 'See the attached files.'),
         imageIds: input.images.length > 0 ? input.images.map((image) => image.id) : undefined,
         turnId
       })
+      // Document contents go to the model as app notes, like @-mentions.
+      for (const file of input.fileTexts ?? []) {
+        session.data.messages.push({
+          role: 'user',
+          synthetic: 'note',
+          turnId,
+          content: `Content of the document "${file.name}" attached by the user${file.truncated ? ' (long parts were left out)' : ''}:\n${file.text}`
+        })
+      }
+      for (const reason of input.unreadable ?? []) {
+        session.data.messages.push({ role: 'user', synthetic: 'note', turnId, content: `[Note from the app: ${reason}]` })
+      }
       if (isFirstMessage) chats.setTitle(session, titleFromMessage(input.text, input.images.length > 0))
       // @-mentioned files are shown to the model but not pasted into the bubble.
       if (input.expandedContent) {

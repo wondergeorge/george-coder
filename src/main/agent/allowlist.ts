@@ -25,7 +25,11 @@ const SUBCOMMAND_PROGRAMS = new Set([
   'swift',
   'dotnet',
   'gradle',
-  'mvn'
+  'mvn',
+  'kubectl',
+  'terraform',
+  'deno',
+  'ansible-playbook'
 ])
 
 /** Subcommands that themselves take a script or package name, e.g. "npm run build". */
@@ -52,6 +56,25 @@ function withoutStderrMerge(command: string): string {
 /** Shell features that make a command impossible to judge by its prefix. */
 function hasUnsafeSyntax(command: string): boolean {
   return /[`<>]|\$\(|\$\{/.test(command)
+}
+
+/**
+ * Commands that stay destructive even when a safe prefix is allowlisted:
+ * they always ask. "git push" being allowed must not sneak "git push
+ * --force" through, and standalone wrecking balls never match a prefix.
+ */
+function isDestructive(segment: string): boolean {
+  const text = segment.trim()
+  if (/^(rm|mv|sudo|chmod|chown|kill|killall|pkill|shutdown|reboot|halt|dd|mkfs|diskutil|shred)\b/.test(text)) return true
+  // Git: the subcommands that lose work or rewrite history. --force-with-lease is safe.
+  if (
+    /\bgit\s+(reset\s+--hard|clean|checkout\s+--|restore|branch\s+-[a-zA-Z]*D|tag\s+-d|stash\s+(drop|clear))/.test(text) ||
+    (/\bgit\s+push\b/.test(text) && /--force\b|\s-f(\s|$)/.test(text) && !/--force-with-lease/.test(text))
+  )
+    return true
+  // Package removals and system-level changes.
+  if (/^(brew|pip3?|npm|pnpm|yarn|cargo|gem|apt|apt-get|yum|dnf)\s+(uninstall|remove|autoremove)\b/.test(text)) return true
+  return false
 }
 
 function words(segment: string): string[] {
@@ -98,5 +121,7 @@ export function isAllowlisted(command: string, allowlist: readonly string[]): bo
   if (!trimmed || allowlist.length === 0 || hasUnsafeSyntax(trimmed)) return false
   const segments = splitSegments(trimmed).filter((segment) => !isChangeDirectory(segment))
   if (segments.length === 0) return false
+  // A destructive segment always asks, whatever the allowlist says.
+  if (segments.some(isDestructive)) return false
   return segments.every((segment) => allowlist.some((prefix) => matchesPrefix(segment, prefix)))
 }

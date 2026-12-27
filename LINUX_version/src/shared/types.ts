@@ -124,6 +124,23 @@ export interface NewImage {
   dataBase64: string
 }
 
+/** A document attached to a message; the app reads its text and shows it as a chip. */
+export interface NewFile {
+  name: string
+  mime: string
+  size: number
+  dataBase64: string
+}
+
+/** An attached document as the chat shows it after the turn was sent. */
+export interface AttachedFile {
+  id: string
+  name: string
+  size: number
+  /** False when the file could not be read; the chip then says why on hover. */
+  readable: boolean
+}
+
 export type ToolStatus = 'running' | 'awaiting-approval' | 'done' | 'error' | 'rejected'
 
 export type ApprovalDecision = 'run' | 'always' | 'reject' | 'terminal'
@@ -144,6 +161,8 @@ export interface UserItem {
   turnId: string
   text: string
   images: ImageRef[]
+  /** Documents attached to the message. */
+  files?: AttachedFile[]
   mode: Mode
   model: string
 }
@@ -231,6 +250,7 @@ export interface SendRequest {
   chatId: string
   text: string
   images: NewImage[]
+  files?: NewFile[]
   mode: Mode
   model: string
 }

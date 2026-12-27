@@ -1,7 +1,7 @@
 {
   "name": "local-cursor",
   "productName": "George Coder",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A local agentic development app: chat with an Ollama-powered coding agent that builds, runs and checks its own work.",
   "private": true,
   "main": "./out/main/index.js",
@@ -58,7 +58,11 @@
     ]
   },
   "dependencies": {
-    "@vscode/ripgrep": "^1.18.0"
+    "@vscode/ripgrep": "^1.18.0",
+    "jszip": "^3.10.2",
+    "mammoth": "^1.13.1",
+    "pdfjs-dist": "^6.5.438",
+    "xlsx": "^0.18.5"
   },
   "optionalDependencies": {
     "@vscode/ripgrep-darwin-arm64": "1.18.0",

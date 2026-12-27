@@ -229,7 +229,7 @@ function registerIpc(): void {
             .map((prefix) => derivePrefix(prefix))
             .filter((prefix): prefix is string => prefix !== null)
         )
-      ].slice(0, 80)
+      ].slice(0, 250)
       store.update((state) => {
         const project = (state.projects[root] ??= { allowlist: [], lastChatId: null })
         project.allowlist = clean
@@ -282,6 +282,7 @@ function registerIpc(): void {
         chatId: session.id,
         text: String(request.text ?? ''),
         images: Array.isArray(request.images) ? request.images : [],
+        files: Array.isArray(request.files) ? request.files : [],
         mode: request.mode,
         model: String(request.model)
       })
