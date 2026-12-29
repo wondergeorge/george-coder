@@ -86,8 +86,12 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   ollamaHost: 'http://localhost:11434',
   localRuntime: 'ollama',
-  numCtx: 32768,
-  maxSteps: 40,
+  // 128K, not more: compaction fires at 75% of this (~96K tokens), so the
+  // original task stays in the model's context instead of being buried.
+  numCtx: 131072,
+  // 60 model calls per turn before the agent continues automatically (up to
+  // 3 continuation rounds), then pauses and asks.
+  maxSteps: 60,
   fallbackVisionModel: null,
   enabledModelIds: null,
   coderModel: null,

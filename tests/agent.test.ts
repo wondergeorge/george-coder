@@ -197,16 +197,36 @@ describe('a turn in Develop mode', () => {
     expect(toolResults(h.ollama.requests[3])[2]).toContain('3 times in a row')
   })
 
-  it('pauses at the step limit', async () => {
+  it('continues automatically at the step limit and pauses after the cap', async () => {
     h.store.update((state) => {
       state.settings.maxSteps = 2
     })
-    h.ollama.script = [call('list_dir', { path: '.' }), call('list_dir', { path: 'src' }), say('never reached')]
+    // Alternate targets so the repeat guards stay out of the way; the point is the step limit.
+    h.ollama.script = Array.from({ length: 20 }, (_unused, index) => call('list_dir', { path: index % 2 === 0 ? '.' : 'src' }))
     await h.send('Loop')
     await h.finished()
-    expect(h.ollama.requests).toHaveLength(2)
+
     const notices = h.items().filter((item) => item.kind === 'notice')
+    expect(notices.filter((item) => item.kind === 'notice' && item.text.includes('Continuing automatically, round'))).toHaveLength(3)
     expect(notices.some((item) => item.kind === 'notice' && item.text.includes('Paused after 2 steps'))).toBe(true)
+    // Two steps per round, then three continuation rounds of two steps each.
+    expect(h.ollama.requests).toHaveLength(8)
+    // The re-pinned original task and the continuation state reach the model's context.
+    const last = h.ollama.requests.at(-1)!
+    expect(last.messages.some((message) => message.content.includes("original task"))).toBe(true)
+    expect(last.messages.some((message) => message.content.includes('step limit'))).toBe(true)
+  })
+
+  it('stops an A/B/A/B repeat loop by tool and target', async () => {
+    h.ollama.script = Array.from({ length: 20 }, (_unused, index) => call('list_dir', { path: index % 2 === 0 ? 'src' : 'test' }))
+    await h.send('Look around')
+    await h.finished()
+
+    // 'src' is hit on calls 1, 3, 5, 7 and 9: a warning at the third hit, a stop at the fifth.
+    expect(h.ollama.requests).toHaveLength(9)
+    expect(h.session.data.messages.some((message) => message.content.includes('Change your approach'))).toBe(true)
+    const notices = h.items().filter((item) => item.kind === 'notice')
+    expect(notices.some((item) => item.kind === 'notice' && item.text.includes('Stopped: list_dir'))).toBe(true)
   })
 
   it('reports a failure of the model as an error and ends the turn', async () => {
@@ -510,6 +530,9 @@ describe('a conversation that outgrows the context window', () => {
     expect(notices.some((item) => item.kind === 'notice' && item.text.includes('summarised'))).toBe(true)
     const lastRequest = h.ollama.requests.at(-1)!
     expect(lastRequest.messages[1].content).toContain('[Summary of the earlier conversation')
+    // The summarisation count is carried forward, and the original task is re-pinned after compaction.
+    expect(lastRequest.messages[1].content).toContain('summary number')
+    expect(lastRequest.messages.some((message) => message.content.includes("original task"))).toBe(true)
     // What is sent stays within the window (3.3 characters per token is the app's estimate).
     const characters = lastRequest.messages.reduce((sum, message) => sum + message.content.length, 0)
     expect(characters / 3.3).toBeLessThan(8192)
