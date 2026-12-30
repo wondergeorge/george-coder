@@ -142,18 +142,23 @@ export function transcriptForSummary(messages: readonly ModelMessage[], maxChars
   return truncateMiddle(parts.join('\n\n'), maxChars, 0.4)
 }
 
-export const SUMMARY_SYSTEM_PROMPT = `You compress the history of a session between a user and a coding agent so the agent can continue with less text. Write a factual summary with these parts:
-1. What the user asked for, including exact requirements and preferences.
-2. What has been done so far: files created or changed and what each contains, commands run and their results.
-3. What was found out: errors seen, causes identified, decisions made.
-4. What remains to be done next.
-Be specific: keep file paths, command names, ports, ids of running background commands and error messages. Do not add advice or anything that did not happen. Write plain text, at most 400 words.`
+export const SUMMARY_SYSTEM_PROMPT = `You compress the history of a session between a user and a coding agent so the agent can continue with less text. The summary is a checkpoint: the agent resumes from it, often after the original messages are gone, so it must carry everything needed to continue without guessing. Write these five parts, in this order, as plain text, at most 400 words in total:
+1. TASK: the user's original request, as close to verbatim as you can, with its exact requirements and preferences.
+2. DONE: what has been completed so far: files created or changed and what each contains, commands run and their results.
+3. REMAINING: what still has to be done for the task. List every unfinished item.
+4. PLAN: the single next step the agent should take to make progress.
+5. SUMMARIES: how many times the conversation has been summarised so far. If you cannot know it, write the highest number you saw in an earlier summary, plus one.
+Be specific: keep file paths, command names, ports, ids of running background commands and error messages. Do not add advice or anything that did not happen.`
 
-export function summaryMessage(summary: string, turnId: string): ModelMessage {
+/**
+ * The stored checkpoint summary. The count of summarisations is carried
+ * forward so the next summary can keep counting.
+ */
+export function summaryMessage(summary: string, turnId: string, count: number): ModelMessage {
   return {
     role: 'user',
     synthetic: 'summary',
     turnId,
-    content: `[Summary of the earlier conversation, written automatically because the context window was full]\n${summary.trim()}`
+    content: `[Summary of the earlier conversation, written automatically because the context window was full. This is summary number ${count} for this conversation.]\n${summary.trim()}`
   }
 }

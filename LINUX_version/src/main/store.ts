@@ -116,6 +116,20 @@ export function providerKeySet(keys: Partial<Record<ProviderId, string>>): Parti
 }
 
 /**
+ * One-time migration for settings saved by older versions: 0.1.x shipped
+ * numCtx 524288 / maxSteps 200, and those persisted values silently override
+ * the tighter defaults (131072 / 60) that keep compaction and the
+ * step-limit auto-continue working as designed. Only the exact legacy values
+ * are rewritten, so deliberately custom settings are left alone.
+ */
+export function migrateLegacySettings(settings: Settings): Settings {
+  const out = { ...settings }
+  if (out.numCtx === 524288) out.numCtx = 131072
+  if (out.maxSteps === 200) out.maxSteps = 60
+  return out
+}
+
+/**
  * Settings and chat history, stored as JSON files under one directory
  * (the app's user-data folder in the real app, a temp folder in tests).
  */
@@ -146,8 +160,11 @@ export class Store {
     try {
       const raw = JSON.parse(readFileSync(this.stateFile, 'utf8')) as Partial<PersistedState>
       const base = defaultState()
+      const sanitized = sanitizeSettings(raw.settings ?? {}, base.settings)
+      const migrated = migrateLegacySettings(sanitized)
+      const migratedSettings = migrated.numCtx !== sanitized.numCtx || migrated.maxSteps !== sanitized.maxSteps
       this.data = {
-        settings: sanitizeSettings(raw.settings ?? {}, base.settings),
+        settings: migrated,
         recentWorkspaces: Array.isArray(raw.recentWorkspaces)
           ? raw.recentWorkspaces.filter((p) => typeof p === 'string')
           : [],
@@ -157,6 +174,10 @@ export class Store {
         projects: raw.projects && typeof raw.projects === 'object' ? raw.projects : {},
         apiKeys: cleanKeys(raw.apiKeys),
         modelCatalog: cleanCatalog(raw.modelCatalog)
+      }
+      if (migratedSettings) {
+        // Persist the migrated settings now (this.data is set) so a restart never sees the legacy pair again.
+        void this.flush().catch(() => {})
       }
     } catch (error) {
       // A corrupt state file must not stop the app from starting; keep it for inspection.

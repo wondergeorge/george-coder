@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   IMAGE_TOKENS,
+  SUMMARY_SYSTEM_PROMPT,
   estimateRenderedTokens,
   findSummaryCut,
   renderMessages,
   shortenOldToolResults,
+  summaryMessage,
   transcriptForSummary
 } from '../src/main/agent/context'
 import type { ModelMessage } from '../src/main/chatTypes'
@@ -99,5 +101,24 @@ describe('making room in the context', () => {
     expect(transcript).toContain('RESULT OF read_file: Created index.html')
     const huge = transcriptForSummary([user('z'.repeat(50_000)), tool('w'.repeat(50_000))], 2000)
     expect(huge.length).toBeLessThan(2200)
+  })
+})
+
+describe('checkpoint summaries', () => {
+  it('the summary prompt requires task, done, remaining, plan and the summary count', () => {
+    for (const part of ['TASK:', 'DONE:', 'REMAINING:', 'PLAN:', 'SUMMARIES:']) {
+      expect(SUMMARY_SYSTEM_PROMPT).toContain(part)
+    }
+    expect(SUMMARY_SYSTEM_PROMPT).toContain('verbatim')
+    expect(SUMMARY_SYSTEM_PROMPT).toContain('Do not add advice or anything that did not happen.')
+  })
+
+  it('the stored summary carries the summarisation count forward', () => {
+    const message = summaryMessage('  task and state  ', 't1', 3)
+    expect(message.role).toBe('user')
+    expect(message.synthetic).toBe('summary')
+    expect(message.turnId).toBe('t1')
+    expect(message.content).toContain('summary number 3')
+    expect(message.content).toContain('task and state')
   })
 })

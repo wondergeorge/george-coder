@@ -48,6 +48,14 @@ export const MAX_EMPTY_REPLIES = 5
 const MAX_STREAM_FAILURES = 3
 /** Refuse the third identical call in a row; small models can get stuck repeating themselves. */
 const MAX_IDENTICAL_CALLS = 3
+/** Automatic continuation rounds when the step limit is reached, before the turn pauses. */
+const MAX_CONTINUATION_ROUNDS = 3
+/** How many recent tool calls the fuzzy repetition check looks at. */
+const FUZZY_WINDOW = 10
+/** Hits of the same call target within the window that make the app warn the model. */
+const FUZZY_WARN_HITS = 3
+/** Hits of the same call target within the window that stop the turn. */
+const FUZZY_STOP_HITS = 5
 /** Share of the context window the prompt may fill before older content is compacted. */
 const CONTEXT_FILL_LIMIT = 0.75
 const UI_OUTPUT_LIMIT = 30_000
@@ -170,6 +178,60 @@ function titleFromMessage(text: string, hasImages: boolean): string {
   const firstLine = text.trim().split('\n')[0]?.trim() ?? ''
   if (!firstLine) return hasImages ? 'Screenshot' : 'New chat'
   return firstLine.length > 60 ? `${firstLine.slice(0, 57)}...` : firstLine
+}
+
+/** Read-only tools: the same target with different arguments (another line range, pattern or directory) is progress, not a loop. */
+const READ_ONLY_TOOLS = new Set(['read_file', 'list_dir', 'search_codebase', 'glob', 'search', 'fetch_url', 'web_search'])
+
+/**
+ * A key identifying what a tool call acts on: the tool name plus its primary
+ * target (the path argument). Tools without a path fall back to their whole
+ * arguments, so near-identical edits of the same file still count as repeats
+ * while unrelated calls never do. Read-only tools keep their whole arguments
+ * in the key: reading the same file at different line ranges is forward
+ * progress, and the byte-identical guard still catches the same read coming back.
+ */
+export function fuzzyCallKey(call: ModelToolCall): string {
+  const target = call.arguments.path
+  if (!READ_ONLY_TOOLS.has(call.name) && typeof target === 'string' && target.trim()) {
+    return `${call.name} ${target.trim()}`
+  }
+  return `${call.name} ${JSON.stringify(call.arguments)}`
+}
+
+/**
+ * The user's original request for the session. Taken from the stored
+ * messages; when compaction has summarised them away, from the first user
+ * bubble, which the UI transcript never drops.
+ */
+export function originalTask(session: ChatSession): string | null {
+  const message = session.data.messages.find((candidate) => candidate.role === 'user' && !candidate.synthetic)
+  if (message && message.content.trim()) return message.content
+  const item = session.data.items.find((candidate) => candidate.kind === 'user')
+  return item?.kind === 'user' ? item.text : null
+}
+
+/** Re-pin the original task into the model's context, so compaction or a continuation cannot bury it. */
+function pushTaskPin(session: ChatSession, turnId: string): void {
+  const task = originalTask(session)
+  if (!task) return
+  const trimmed = task.length > 2000 ? `${task.slice(0, 2000)}... [truncated]` : task
+  session.data.messages.push({
+    role: 'user',
+    synthetic: 'note',
+    turnId,
+    content: `[Note from the app: The user's original task, unchanged: "${trimmed}". Stay on this task; do not drift into other work.]`
+  })
+}
+
+/** What the model is told when the step limit is reached and the turn continues on its own. */
+function continuationNote(session: ChatSession, maxSteps: number): string {
+  const summary = [...session.data.messages].reverse().find((candidate) => candidate.synthetic === 'summary')
+  const state = summary
+    ? `Checkpoint state from the latest summary:\n${summary.content}`
+    : `No checkpoint summary yet: ${session.data.messages.filter((message) => message.role === 'tool').length} tool calls have run since the conversation started.`
+  return `[Note from the app: You reached the ${maxSteps}-step limit for this turn. The turn continues automatically — you are not done. ${state}
+Do this: finish the REMAINING items of the task, starting with the PLAN's next step. If everything is done, reply with the final answer.]`
 }
 
 /**
@@ -444,17 +506,36 @@ export class Agent {
     let streamFailures = 0
     let lastCallKey = ''
     let identicalCalls = 0
+    let continuations = 0
+    /** Fuzzy repetition window: the targets of the most recent tool calls. */
+    const callKeys: string[] = []
 
     for (let step = 1; ; step++) {
       if (signal.aborted) throw new AbortedError()
       if (step > settings.maxSteps) {
+        if (continuations >= MAX_CONTINUATION_ROUNDS) {
+          this.notice(
+            session,
+            turnId,
+            'warn',
+            `Paused after ${settings.maxSteps} steps and ${MAX_CONTINUATION_ROUNDS} automatic continuations. Send "continue" to let the agent keep going, or raise the step limit in Settings.`
+          )
+          return
+        }
+        // The task is not finished and the step limit is not a dead end: re-pin
+        // the original task, hand the model the checkpoint state, and keep going.
+        continuations++
         this.notice(
           session,
           turnId,
-          'warn',
-          `Paused after ${settings.maxSteps} steps. Send "continue" to let the agent keep going, or raise the step limit in Settings.`
+          'info',
+          `Step limit reached. Continuing automatically, round ${continuations}/${MAX_CONTINUATION_ROUNDS}...`
         )
-        return
+        pushTaskPin(session, turnId)
+        session.data.messages.push({ role: 'user', synthetic: 'note', turnId, content: continuationNote(session, settings.maxSteps) })
+        await chats.save(session)
+        step = 0
+        continue
       }
 
       const roles = rolePlan(settings, model, mode)
@@ -631,7 +712,7 @@ export class Agent {
       }
 
       const stepImages: ImageRef[] = []
-      for (const call of calls) {
+      for (const [index, call] of calls.entries()) {
         if (signal.aborted) {
           // Every tool call needs a result, or the stored conversation would be malformed.
           session.data.messages.push({ role: 'tool', toolName: call.name, content: 'Not run: the user stopped the turn.', turnId })
@@ -645,6 +726,42 @@ export class Agent {
         const outcome = await this.executeTool(session, turn, turnId, mode, call, repeated, roles.code)
         session.data.messages.push({ role: 'tool', toolName: call.name, content: outcome.content, turnId })
         if (outcome.images) stepImages.push(...outcome.images)
+
+        // Fuzzy loop detection: the byte-identical check above only sees exact
+        // repeats of the previous call. This one sees the same tool acting on
+        // the same target coming back, even as an A/B/A/B alternation.
+        // Polling a background command with the same arguments is waiting, not looping.
+        if (call.name === 'read_command_output') continue
+        const targetKey = fuzzyCallKey(call)
+        callKeys.push(targetKey)
+        if (callKeys.length > FUZZY_WINDOW) callKeys.shift()
+        const hits = callKeys.filter((entry) => entry === targetKey).length
+        if (hits >= FUZZY_STOP_HITS) {
+          for (const rest of calls.slice(index + 1)) {
+            session.data.messages.push({
+              role: 'tool',
+              toolName: rest.name,
+              content: 'Not run: the agent kept repeating this call and the turn was stopped.',
+              turnId
+            })
+          }
+          this.notice(
+            session,
+            turnId,
+            'warn',
+            `Stopped: ${call.name} has been called on ${targetKey.slice(call.name.length).trim() || 'the same target'} ${hits} times in the last ${FUZZY_WINDOW} calls without moving the task forward. Tell the user what is blocking you, or change approach in your next message.`
+          )
+          await chats.save(session)
+          return
+        }
+        if (hits === FUZZY_WARN_HITS) {
+          session.data.messages.push({
+            role: 'user',
+            synthetic: 'note',
+            turnId,
+            content: `[Note from the app: You have called ${call.name} on the same target ${hits} times in the last ${FUZZY_WINDOW} calls and the task is not moving. Change your approach, or state clearly what is blocking you.]`
+          })
+        }
       }
 
       if (stepImages.length > 0 && !signal.aborted) {
@@ -908,11 +1025,15 @@ export class Agent {
       summary = ''
     }
     if (summary.trim()) {
-      session.data.messages = [summaryMessage(summary, turnId), ...recent]
+      const count = session.data.messages.filter((message) => message.synthetic === 'summary').length + 1
+      session.data.messages = [summaryMessage(summary, turnId, count), ...recent]
+      // The compaction may have summarised the original request away: pin it back.
+      pushTaskPin(session, turnId)
       this.notice(session, turnId, 'info', "Older parts of this conversation were summarised to fit the model's context window.")
     } else {
       // Summarising failed; dropping the oldest messages is better than letting Ollama cut the prompt blindly.
       session.data.messages = recent
+      pushTaskPin(session, turnId)
       this.notice(session, turnId, 'warn', "Older parts of this conversation were dropped to fit the model's context window.")
     }
   }
